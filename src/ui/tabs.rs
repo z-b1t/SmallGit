@@ -4,6 +4,7 @@ use super::*;
 // of the tab strip. Inactive states retain their draft, filters and selection.
 #[derive(Default)]
 pub struct Tabs {
+    pub library: library::Library,
     other: Vec<State>,
     active: usize,
     next: Option<usize>,
@@ -31,26 +32,33 @@ impl Tabs {
             };
             self.other.insert(position, previous);
             self.active = to;
+            self.library.remember(&current.repo);
         }
         current.refresh();
     }
     pub fn open(&mut self, current: &mut State, repo: Repo) {
         if current.ready() {
-            if let Some(i) = (0..=self.other.len()).find(|&i| {
-                let path = &self.at(current, i).repo.root;
-                path == &repo.root
-                    || (cfg!(windows)
-                        && path
-                            .to_string_lossy()
-                            .eq_ignore_ascii_case(&repo.root.to_string_lossy()))
-            }) {
+            if let Some(i) = self.index_of(current, &repo.root) {
                 self.switch(current, i);
                 return;
             }
             self.other.insert(self.active, std::mem::take(current));
             self.active = self.other.len();
         }
+        self.library.remember(&repo);
         current.install(repo, Focus::New);
+    }
+    fn index_of(&self, current: &State, path: &std::path::Path) -> Option<usize> {
+        (0..=self.other.len()).find(|&i| library::same_path(&self.at(current, i).repo.root, path))
+    }
+    pub fn panel(&mut self, ui: &mut Ui<'_>, current: &mut State, docked: bool) {
+        if let Some(path) = self.library.show(ui, current, &self.other, docked) {
+            if let Some(i) = self.index_of(current, &path) {
+                self.next = Some(i);
+            } else {
+                current.open_path(path);
+            }
+        }
     }
     fn remove(&mut self, current: &mut State, i: usize) {
         if i != self.active {
@@ -63,6 +71,7 @@ impl Tabs {
         } else {
             self.active = i.min(self.other.len() - 1);
             *current = self.other.remove(self.active);
+            self.library.remember(&current.repo);
             current.refresh();
         }
     }
@@ -181,27 +190,8 @@ impl Tabs {
                 if add.clicked() {
                     chrome::browse(ui, current);
                 }
-                if visible < count {
-                    let (_, more) = ui
-                        .row()
-                        .size(26, 24)
-                        .center()
-                        .rounded(3)
-                        .hover(|s| s.bg(BLUE))
-                        .children_with_response(|ui| {
-                            ui.icon(I::ChevronDown).size(16).text_color(WHITE);
-                        });
-                    ui.dropdown_menu(&more).children(|ui| {
-                        for i in 0..count {
-                            if ui
-                                .menu_item(self.at(current, i).repo.root.display())
-                                .clicked()
-                            {
-                                self.next = Some(i);
-                            }
-                        }
-                    });
-                }
+                self.library
+                    .toggle_button(ui, I::ChevronDown, "快速打开仓库");
             });
     }
 }

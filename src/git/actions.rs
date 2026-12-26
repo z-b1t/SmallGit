@@ -94,7 +94,7 @@ impl Git {
             return Err("分支或 HEAD 已发生变化，请确认刷新后的仓库再试。".into());
         }
         match action {
-            Action::Hunk(op, hunk) => self.apply_hunk(*op, hunk)?,
+            Action::Hunk(op, hunk) => self.apply_hunk(&now, *op, hunk)?,
             Action::Stage { file, add } => self.stage(&now, file.as_ref(), *add)?,
             Action::Checkout(reference) => self.checkout(&now, reference)?,
             Action::StageMany { files, add } => self.stage_many(&now, files, *add)?,
@@ -271,7 +271,7 @@ impl Git {
         self.run(&args, Some(&bytes), 1024 * 1024, false)?;
         Ok(())
     }
-    fn stage(&self, status: &Status, file: Option<&File>, add: bool) -> Result<()> {
+    pub(super) fn stage(&self, status: &Status, file: Option<&File>, add: bool) -> Result<()> {
         if let Some(f) = file {
             let expected = if add { &status.work } else { &status.staged };
             if !expected.contains(f) {

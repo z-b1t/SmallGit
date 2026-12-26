@@ -6,6 +6,7 @@ use std::{
         mpsc,
     },
     thread,
+    time::Duration,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -24,6 +25,33 @@ pub enum Job {
     Files(Source),
     Diff(Source, File),
 }
+impl Job {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Publish(..) => "推送本次提交",
+            Self::Load(_, _, Focus::New) => "打开仓库",
+            Self::Load(_, _, Focus::Branch) => "读取历史",
+            Self::Load(..) => "刷新仓库",
+            Self::Clone(..) => "克隆仓库",
+            Self::Inspect(_) => "核对文件版本",
+            Self::Write(a) => a.label(),
+            Self::Files(_) => "读取文件",
+            Self::Diff(..) => "读取差异",
+        }
+    }
+    // Selection previews are interruptible, including the first click of a branch double-click.
+    fn loading(&self) -> bool {
+        matches!(
+            self,
+            Self::Load(_, _, Focus::New | Focus::Keep | Focus::Work)
+                | Self::Inspect(_)
+                | Self::Clone(..)
+        )
+    }
+    fn writing(&self) -> bool {
+        matches!(self, Self::Write(_) | Self::Publish(..) | Self::Clone(..))
+    }
+}
 enum Outcome {
     Committed(git::Result<git::Status>),
     Published(Option<String>),
@@ -35,6 +63,7 @@ enum Outcome {
 }
 struct Running {
     label: &'static str,
+    show_at: Duration,
     obsolete: bool,
     write: bool,
     load: bool,
@@ -67,7 +96,6 @@ pub struct State {
     pub network: Network,
     pub input: String,
     pub error: String,
-    pub recent: Vec<PathBuf>,
     pub notice: String,
     pub active: bool,
     pub picking_folder: bool,
@@ -100,7 +128,6 @@ impl Default for State {
             network: Network::Fetch,
             input: String::new(),
             error: String::new(),
-            recent: read_recent(),
             notice: String::new(),
             active: false,
             picking_folder: false,
@@ -110,21 +137,6 @@ impl Default for State {
     }
 }
 
-fn recent_path() -> Option<PathBuf> {
-    if cfg!(test) {
-        return None;
-    }
-    std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("GitTools/recent.txt"))
-}
-fn read_recent() -> Vec<PathBuf> {
-    recent_path()
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .unwrap_or_default()
-        .lines()
-        .take(8)
-        .map(PathBuf::from)
-        .collect()
-}
 impl State {
     pub fn ready(&self) -> bool {
         !self.repo.root.as_os_str().is_empty()
@@ -133,24 +145,47 @@ impl State {
         self.queue.is_some() || self.running.is_some()
     }
     pub fn locked(&self) -> bool {
-        matches!(
-            self.queue,
-            Some(
-                Job::Write(_) | Job::Publish(..) | Job::Load(..) | Job::Clone(..) | Job::Inspect(_)
-            )
-        ) || self.running.as_ref().is_some_and(|r| r.write || r.load)
+        self.queue
+            .as_ref()
+            .is_some_and(|job| job.writing() || job.loading())
+            || self.running.as_ref().is_some_and(|r| r.write || r.load)
     }
     pub fn writing(&self) -> bool {
-        matches!(
-            self.queue,
-            Some(Job::Write(_) | Job::Publish(..) | Job::Clone(..))
-        ) || self.running.as_ref().is_some_and(|r| r.write)
+        self.queue.as_ref().is_some_and(Job::writing)
+            || self.running.as_ref().is_some_and(|r| r.write)
     }
     pub fn busy_label(&self) -> Option<&'static str> {
-        self.running.as_ref().map(|r| r.label)
+        self.queue.as_ref().map(Job::label).or_else(|| {
+            self.running.as_ref().map(|r| {
+                if r.cancel.load(Ordering::Relaxed) {
+                    "停止操作"
+                } else {
+                    r.label
+                }
+            })
+        })
+    }
+    pub fn wait_label(&self, ui: &mut Ui<'_>) -> Option<&'static str> {
+        if !self.locked() {
+            return None;
+        }
+        if self.queue.is_none()
+            && let Some(r) = &self.running
+            && let Some(delay) = r.show_at.checked_sub(ui.elapsed())
+            && !delay.is_zero()
+        {
+            ui.request_repaint_after(delay);
+            return None;
+        }
+        self.busy_label()
     }
     pub fn network_running(&self) -> bool {
         self.running.as_ref().is_some_and(|r| r.remote)
+    }
+    pub fn stopping(&self) -> bool {
+        self.running
+            .as_ref()
+            .is_some_and(|r| r.cancel.load(Ordering::Relaxed))
     }
     pub fn stop(&self) {
         if let Some(task) = &self.running
@@ -293,22 +328,6 @@ impl State {
                 self.draft.clear();
             }
             self.files_only = false;
-            self.recent.retain(|p| *p != repo.root);
-            self.recent.insert(0, repo.root.clone());
-            self.recent.truncate(8);
-            if let Some(path) = recent_path()
-                && let Some(base) = path.parent()
-            {
-                let _ = std::fs::create_dir_all(base);
-                let _ = std::fs::write(
-                    path,
-                    self.recent
-                        .iter()
-                        .map(|p| p.to_string_lossy())
-                        .collect::<Vec<_>>()
-                        .join("\n"),
-                );
-            }
         }
         self.repo = repo;
         if focus != Focus::Keep {
@@ -397,6 +416,7 @@ impl State {
                 ui.open_dialog("discard");
             }
             Ok(Outcome::Loaded(repo, focus)) => {
+                tabs.library.update(&repo);
                 self.install(*repo, focus);
                 if !self.notice.is_empty() {
                     ui.toast(std::mem::take(&mut self.notice)).success();
@@ -464,14 +484,11 @@ impl State {
             return;
         };
         let (send, receive) = mpsc::channel();
-        let label = match &job {
-            Job::Publish(..) => "推送本次提交",
-            Job::Load(..) => "读取仓库",
-            Job::Clone(..) => "克隆仓库",
-            Job::Inspect(_) => "核对文件版本",
-            Job::Write(a) => a.label(),
-            Job::Files(_) => "读取文件",
-            Job::Diff(..) => "读取差异",
+        // Suppress flashes on quick refocus refreshes. Writes and their follow-up
+        // refreshes share a continuous indicator, even on fast repositories.
+        let show_at = match job {
+            Job::Load(_, _, Focus::Keep) => ui.elapsed() + Duration::from_millis(150),
+            _ => ui.elapsed(),
         };
         let path = if let Job::Load(path, ..) = &job {
             path.clone()
@@ -480,18 +497,13 @@ impl State {
         };
         let git = Git::new(path);
         self.running = Some(Running {
-            label,
+            label: job.label(),
+            show_at,
             obsolete: false,
             receive,
             cancel: git.cancel.clone(),
-            // A history preview must not absorb the second click on a branch.
-            load: matches!(
-                job,
-                Job::Load(_, _, Focus::New | Focus::Keep | Focus::Work)
-                    | Job::Inspect(_)
-                    | Job::Clone(..)
-            ),
-            write: matches!(job, Job::Write(_) | Job::Publish(..) | Job::Clone(..)),
+            load: job.loading(),
+            write: job.writing(),
             remote: matches!(
                 job,
                 Job::Write(Action::Remote { .. }) | Job::Publish(..) | Job::Clone(..)

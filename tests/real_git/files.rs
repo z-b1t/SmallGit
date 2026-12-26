@@ -227,3 +227,97 @@ fn batch_staging_and_message_only_amend() {
     assert_eq!(g.text(&["rev-list", "--count", "HEAD"]).unwrap(), "1");
     assert_eq!(g.text(&["log", "-1", "--format=%s"]).unwrap(), "修改说明");
 }
+
+#[test]
+fn whole_text_hunks_handle_add_and_delete_without_losing_local_edits() {
+    let tmp = Fixture::new();
+    let g = tmp.repo();
+    let name = "新文件 [demo].txt";
+    let file = g.root.join(name);
+    let hunk = |src: Source| {
+        let status = g.status().unwrap();
+        let f = if src == Source::Work {
+            &status.work[0]
+        } else {
+            &status.staged[0]
+        };
+        g.patch(&src, f).unwrap().hunk(f, 1).unwrap()
+    };
+    write(&g, name, "第一行\n第二行");
+    let new = hunk(Source::Work);
+    assert!(
+        g.execute(
+            &g.status().unwrap().head,
+            &Action::Hunk(HunkOp::Discard, new.clone())
+        )
+        .is_err()
+    );
+    assert!(file.is_file());
+    act(&g, Action::Hunk(HunkOp::Stage, new));
+    let added = hunk(Source::Index);
+    write(&g, name, "继续编辑\n");
+    act(&g, Action::Hunk(HunkOp::Unstage, added));
+    assert!(g.status().unwrap().staged.is_empty());
+    assert_eq!(fs::read_to_string(&file).unwrap(), "继续编辑\n");
+    let old = hunk(Source::Work);
+    write(&g, name, "第一行\n第二行");
+    assert!(
+        g.execute(&g.status().unwrap().head, &Action::Hunk(HunkOp::Stage, old))
+            .is_err()
+    );
+    stage(&g, true);
+    commit(&g, "新文件");
+    fs::remove_file(&file).unwrap();
+    let deleted = hunk(Source::Work);
+    assert!(deleted.label().contains("1–2"));
+    act(&g, Action::Hunk(HunkOp::Stage, deleted));
+    assert_eq!(g.status().unwrap().staged[0].code, 'D');
+    act(&g, Action::Hunk(HunkOp::Unstage, hunk(Source::Index)));
+    assert!(!file.exists());
+    act(&g, Action::Hunk(HunkOp::Discard, hunk(Source::Work)));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "第一行\n第二行");
+    assert!(g.status().unwrap().clean());
+}
+
+#[test]
+fn repeated_context_targets_the_selected_hunk_after_earlier_insertions() {
+    let tmp = Fixture::new();
+    let g = tmp.repo();
+    let path = "repeat.txt";
+    let region = "start\none\ntwo\nthree\nvalue\nfour\nfive\nsix\nend\n";
+    let preface = "heading\n".repeat(10);
+    let prefix = "new text\n".repeat(9);
+    let edited = region.replace("value", "edited");
+    let base = format!("{preface}{edited}{region}{region}");
+    let expected = format!("{preface}{edited}{edited}{region}");
+    change(&g, path, &base);
+    write(&g, path, &format!("{prefix}{expected}"));
+    let pick = |src: Source| {
+        let s = g.status().unwrap();
+        let f = if src == Source::Work {
+            &s.work[0]
+        } else {
+            &s.staged[0]
+        };
+        let patch = g.patch(&src, f).unwrap();
+        assert_eq!(patch.headers.len(), 2);
+        patch.hunk(f, 2).unwrap()
+    };
+    act(&g, Action::Hunk(HunkOp::Stage, pick(Source::Work)));
+    assert_eq!(
+        g.read(&["show", ":repeat.txt"]).unwrap(),
+        expected.as_bytes()
+    );
+    stage(&g, true);
+    act(&g, Action::Hunk(HunkOp::Unstage, pick(Source::Index)));
+    assert_eq!(
+        g.read(&["show", ":repeat.txt"]).unwrap(),
+        format!("{prefix}{base}").as_bytes()
+    );
+    stage(&g, false);
+    act(&g, Action::Hunk(HunkOp::Discard, pick(Source::Work)));
+    assert_eq!(
+        fs::read_to_string(g.root.join(path)).unwrap(),
+        format!("{prefix}{base}")
+    );
+}

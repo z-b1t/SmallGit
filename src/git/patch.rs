@@ -1,4 +1,4 @@
-use super::{File, Git, Result, process::PATCH_LIMIT};
+use super::{File, Git, Result, Status, process::PATCH_LIMIT};
 use std::sync::Arc;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HunkOp {
@@ -10,13 +10,72 @@ pub enum HunkOp {
 pub struct Hunk {
     pub file: File,
     pub number: usize,
-    range: (usize, usize),
+    old: Span,
+    new: Span,
     raw: Arc<[u8]>,
+}
+#[derive(Clone, Copy, Debug)]
+struct Span {
+    start: usize,
+    count: usize,
+}
+fn spans(header: &str) -> Option<(Span, Span)> {
+    let mut fields = header.strip_prefix("@@ ")?.split_whitespace();
+    let mut read = |sign: char| {
+        let range = fields.next()?.strip_prefix(sign)?;
+        let (start, count) = range.split_once(',').unwrap_or((range, "1"));
+        Some(Span {
+            start: start.parse().ok()?,
+            count: count.parse().ok()?,
+        })
+    };
+    Some((read('-')?, read('+')?))
 }
 impl Hunk {
     pub fn label(&self) -> String {
-        let (first, end) = self.range;
+        // For a deletion Git reports +0,0. Show the range of the removed lines.
+        let span = if self.new.count == 0 {
+            self.old
+        } else {
+            self.new
+        };
+        let first = span.start;
+        let end = first.saturating_add(span.count.saturating_sub(1));
         format!("块 {} · 行 {first}–{end}", self.number)
+    }
+    fn isolated_patch(&self, op: HunkOp) -> Vec<u8> {
+        let mut part = Vec::new();
+        let mut n = 0;
+        for line in self.raw.split_inclusive(|&c| c == b'\n') {
+            if line.starts_with(b"@@ ") {
+                n += 1;
+                if n > self.number {
+                    break;
+                }
+                if n == self.number && n > 1 && self.old.start != self.new.start {
+                    // git apply searches from the destination line. Earlier hunks are
+                    // absent, so anchor both sides to the actual input file. Otherwise
+                    // repeated context may silently match a different occurrence.
+                    let start = if op == HunkOp::Stage {
+                        self.old.start
+                    } else {
+                        self.new.start
+                    };
+                    part.extend_from_slice(
+                        format!(
+                            "@@ -{start},{} +{start},{} @@\n",
+                            self.old.count, self.new.count
+                        )
+                        .as_bytes(),
+                    );
+                    continue;
+                }
+            }
+            if n == 0 || n == self.number {
+                part.extend_from_slice(line);
+            }
+        }
+        part
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,12 +102,10 @@ pub struct Line {
 impl Patch {
     pub fn hunk(&self, file: &File, number: usize) -> Option<Hunk> {
         let line = self.lines.get(*self.headers.get(number.checked_sub(1)?)?)?;
-        let range = line.text.split_whitespace().nth(2)?.strip_prefix('+')?;
-        let (start, len) = range.split_once(',').unwrap_or((range, "1"));
-        let first = start.parse::<usize>().ok()?;
-        let end = first.saturating_add(len.parse::<usize>().ok()?.saturating_sub(1));
+        let (old, new) = spans(&line.text)?;
         Some(Hunk {
-            range: (first, end),
+            old,
+            new,
             file: file.clone(),
             number,
             raw: self.raw.clone()?,
@@ -74,20 +131,10 @@ impl Patch {
             }
             if raw.starts_with("@@ ") {
                 patch.headers.push(patch.lines.len());
-                let mut ranges = raw.split_whitespace().skip(1);
-                let mut position = || {
-                    ranges
-                        .next()?
-                        .get(1..)?
-                        .split(',')
-                        .next()?
-                        .parse::<usize>()
-                        .ok()
-                };
-                let (Some(old), Some(new)) = (position(), position()) else {
+                let Some((old, new)) = spans(raw) else {
                     return Self::note("无法解析差异行号");
                 };
-                counters = Some((old, new));
+                counters = Some((old.start, new.start));
                 patch.lines.push(Line {
                     old: None,
                     new: None,
@@ -183,42 +230,47 @@ impl Git {
         file.paths(&mut args);
         let bytes = self.run(&args, None, PATCH_LIMIT, untracked)?;
         let mut patch = Patch::parse(&bytes);
-        if file.code == 'M'
-            && !matches!(src, Source::History { .. })
+        if !matches!(src, Source::History { .. })
+            && file.old.is_none()
             && !patch.headers.is_empty()
             && let Ok(text) = std::str::from_utf8(&bytes)
-            && text.lines().nth(1).is_some_and(|s| {
-                s.starts_with("index ") && (s.ends_with(" 100644") || s.ends_with(" 100755"))
-            })
+            && !text.contains("\ndiff --git ")
+            && let Some(header) = text.lines().nth(1)
+            && (header.ends_with(" 100644") || header.ends_with(" 100755"))
+            && match file.code {
+                'M' => header.starts_with("index "),
+                '?' | 'A' => header.starts_with("new file mode ") && patch.headers.len() == 1,
+                'D' => header.starts_with("deleted file mode ") && patch.headers.len() == 1,
+                _ => false,
+            }
         {
             patch.raw = Some(bytes.into());
         }
         Ok(patch)
     }
-    pub(super) fn apply_hunk(&self, op: HunkOp, hunk: &Hunk) -> Result<()> {
-        let src = if op == HunkOp::Unstage {
-            Source::Index
+    pub(super) fn apply_hunk(&self, status: &Status, op: HunkOp, hunk: &Hunk) -> Result<()> {
+        if op == HunkOp::Discard && !hunk.file.can_discard() {
+            return Err("只能丢弃已跟踪文件的未暂存区块。".into());
+        }
+        let (src, files) = if op == HunkOp::Unstage {
+            (Source::Index, &status.staged)
         } else {
-            Source::Work
+            (Source::Work, &status.work)
         };
+        if !files.contains(&hunk.file) {
+            return Err("文件状态已变化，请刷新并重新选择区块。".into());
+        }
         let now = self.patch(&src, &hunk.file)?;
         if now.raw.as_deref() != Some(&hunk.raw) {
             return Err("差异已变化，请刷新并重新选择区块。".into());
         }
-        // Keep original bytes (including tabs, CRLF and missing-newline markers).
-        let mut part = Vec::new();
-        let mut n = 0;
-        for line in hunk.raw.split_inclusive(|&c| c == b'\n') {
-            if line.starts_with(b"@@ ") {
-                n += 1;
-            }
-            if n == 0 || n == hunk.number {
-                part.extend_from_slice(line);
-            }
+        let hunk = now.hunk(&hunk.file, hunk.number).ok_or("未找到区块。")?;
+        if hunk.file.code == '?' {
+            // --no-index displays the entire new file as one hunk. Stage with Git's
+            // usual filters and line-ending conversion, never reverse it on disk.
+            return self.stage(status, Some(&hunk.file), true);
         }
-        if hunk.number == 0 || n < hunk.number {
-            return Err("未找到区块。".into());
-        }
+        let part = hunk.isolated_patch(op);
         let mut args = vec!["apply", "--whitespace=nowarn"];
         if op != HunkOp::Discard {
             args.push("--cached");

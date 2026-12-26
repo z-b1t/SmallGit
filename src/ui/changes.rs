@@ -359,6 +359,33 @@ fn files(ui: &mut Ui<'_>, s: &mut State, height: &mut f32) {
             .second(|ui| section(ui, s, Source::Work));
     }
 }
+// Both the file-status page and the history workspace use this header.
+fn hunk_actions(ui: &mut Ui<'_>, hunk: &git::Hunk, staged: bool) -> Option<git::HunkOp> {
+    use git::HunkOp;
+    ui.text(hunk.label())
+        .text_color(MUTED)
+        .text_size(11)
+        .w_fill()
+        .truncate();
+    let mut theme = ui.theme();
+    theme.control_height_sm = 20.;
+    ui.with_theme(theme, |ui| {
+        if staged {
+            return ui
+                .button("取消暂存区块")
+                .outline()
+                .small()
+                .clicked()
+                .then_some(HunkOp::Unstage);
+        }
+        let stage = ui.button("暂存区块").outline().small().clicked();
+        if hunk.file.can_discard() && ui.button("丢弃区块").outline().small().clicked() {
+            return Some(HunkOp::Discard);
+        }
+        stage.then_some(HunkOp::Stage)
+    })
+}
+
 fn diff(ui: &mut Ui<'_>, s: &mut State) {
     let full = s.files_only;
     let mut hide_numbers = s.editor.hide_numbers;
@@ -485,7 +512,8 @@ fn diff(ui: &mut Ui<'_>, s: &mut State) {
             .min(16384) as f32
             * if full { 7. } else { 8. }
             + if full { 96. } else { 135. };
-        ui.scroll().both_axes().fill().children(|ui| {
+        let offset = ui.local("diff-x", || 0.);
+        let (_, scroll) = ui.scroll().both_axes().fill().children_with_response(|ui| {
             ui.column().fill().min_w(min_width).children(|ui| {
                 ui.list(patch.lines.len())
                     .row_height(if full { 20 } else { 21 })
@@ -493,54 +521,36 @@ fn diff(ui: &mut Ui<'_>, s: &mut State) {
                     .show(|ui, i| {
                         let line = &patch.lines[i];
                         if line.kind == '@' {
-                            if full {
-                                let n = patch.headers.binary_search(&i).unwrap_or(0) + 1;
+                            if s.commit.is_none() {
+                                let Ok(index) = patch.headers.binary_search(&i) else {
+                                    return;
+                                };
+                                let n = index + 1;
                                 let in_index = matches!(s.selected, Some((Source::Index, _)));
                                 ui.row()
+                                    .offset(offset, 0)
                                     .w(view_width)
                                     .h_fill()
                                     .px(6)
                                     .gap(5)
-                                    .bg(Color::hex(0xf9f9f9))
+                                    .bg(if full { Color::hex(0xf9f9f9) } else { HOVER })
                                     .children(|ui| {
-                                        if !hide_numbers && view_width > 345. {
-                                            ui.column().w(65).children(|_| {});
+                                        if (!full || !hide_numbers) && view_width > 380. {
+                                            ui.column()
+                                                .w(if full { 65 } else { 97 })
+                                                .children(|_| {});
                                         }
                                         if let Some(hunk) = patch.hunk(f, n) {
-                                            ui.text(hunk.label())
-                                                .text_color(MUTED)
-                                                .text_size(11)
-                                                .w_fill()
-                                                .truncate();
-                                            if ui
-                                                .button(if in_index {
-                                                    "取消暂存区块"
-                                                } else {
-                                                    "暂存区块"
-                                                })
-                                                .outline()
-                                                .small()
-                                                .clicked()
-                                            {
-                                                operation = Some((
-                                                    if in_index {
-                                                        git::HunkOp::Unstage
-                                                    } else {
-                                                        git::HunkOp::Stage
-                                                    },
-                                                    hunk.clone(),
-                                                ));
-                                            }
-                                            if !in_index
-                                                && ui.button("丢弃区块").outline().small().clicked()
-                                            {
-                                                operation = Some((git::HunkOp::Discard, hunk));
+                                            if let Some(op) = hunk_actions(ui, &hunk, in_index) {
+                                                operation = Some((op, hunk));
                                             }
                                         } else {
                                             ui.text(format_args!("块 {n}   {}", line.text))
                                                 .text_size(11)
                                                 .text_color(MUTED)
+                                                .w_fill()
                                                 .truncate();
+                                            ui.text("请按文件操作").text_size(11).text_color(MUTED);
                                         }
                                     });
                                 return;
@@ -608,6 +618,12 @@ fn diff(ui: &mut Ui<'_>, s: &mut State) {
                     });
             });
         });
+        // Keep the action buttons in the viewport when scrolling long code lines.
+        let x = ui.scroll_offset_x(&scroll);
+        if x != offset {
+            ui.local_mut("diff-x", || 0., |v| *v = x);
+            ui.request_repaint();
+        }
     });
     s.editor.hide_numbers = hide_numbers;
     if let Some((op, hunk)) = operation {

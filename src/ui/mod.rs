@@ -3,6 +3,7 @@ mod chrome;
 mod composer;
 mod dialogs;
 mod history;
+mod library;
 mod state;
 mod tabs;
 #[cfg(test)]
@@ -116,12 +117,16 @@ impl App for Desktop {
         ]
         .iter()
         .any(|k| ui.is_dialog_open(*k));
-        if !modal && !s.picking_folder && self.pending_open.is_none() {
+        if !s.locked() && !modal && !s.picking_folder && self.pending_open.is_none() {
             self.pending_open = ui.input().dropped.first().cloned();
         }
         if !s.locked() && !modal && !s.picking_folder {
             if let Some(path) = self.pending_open.take() {
                 s.open_path(path);
+            } else if ui.shortcut_pressed(Shortcut::command('p')) {
+                self.tabs.library.toggle();
+            } else if ui.key_pressed(Key::Escape) && self.tabs.library.visible {
+                self.tabs.library.hide();
             } else if ui.shortcut_pressed(Shortcut::command('o')) {
                 chrome::browse(ui, s);
             } else if s.ready() && ui.shortcut_pressed(Shortcut::command('w')) {
@@ -152,32 +157,63 @@ impl App for Desktop {
         chrome::title_bar(ui, &title);
         ui.column().fill().disabled(s.locked()).children(|ui| {
             chrome::top(ui, s, &mut self.tabs);
-            if s.ready() {
-                let sidebar = self.sidebar;
-                ui.key(s.repo.root.clone(), |ui| {
-                    ui.resizable(&mut self.sidebar)
-                        .min(172)
-                        .max(360)
-                        .min_rest(670)
-                        .first(|ui| chrome::sidebar(ui, s))
-                        .second(|ui| {
-                            if s.files_only {
-                                composer::page(ui, s, sidebar);
-                            } else {
-                                ui.resizable(&mut self.lower)
-                                    .vertical()
-                                    .size_second()
-                                    .min(195)
-                                    .min_rest(175)
-                                    .first(|ui| history::show(ui, s))
-                                    .second(|ui| {
-                                        changes::show(ui, s, &mut self.files, &mut self.staged)
-                                    });
-                            }
+            let docked = self.tabs.library.docked(ui.window_size().0);
+            let reserved = if docked { library::WIDTH } else { 0. };
+            ui.row().fill().children(|ui| {
+                ui.column().fill().children(|ui| {
+                    if s.ready() {
+                        let sidebar = self.sidebar;
+                        ui.key(s.repo.root.clone(), |ui| {
+                            ui.resizable(&mut self.sidebar)
+                                .min(172)
+                                .max(360)
+                                .min_rest(670)
+                                .first(|ui| chrome::sidebar(ui, s))
+                                .second(|ui| {
+                                    if s.files_only {
+                                        composer::page(ui, s, sidebar + reserved);
+                                    } else {
+                                        ui.resizable(&mut self.lower)
+                                            .vertical()
+                                            .size_second()
+                                            .min(195)
+                                            .min_rest(175)
+                                            .first(|ui| history::show(ui, s))
+                                            .second(|ui| {
+                                                changes::show(
+                                                    ui,
+                                                    s,
+                                                    &mut self.files,
+                                                    &mut self.staged,
+                                                )
+                                            });
+                                    }
+                                });
                         });
+                    } else {
+                        chrome::welcome(ui, s, &mut self.tabs.library);
+                    }
                 });
-            } else {
-                chrome::welcome(ui, s);
+                if docked {
+                    self.tabs.panel(ui, s, true);
+                }
+            });
+            if !docked && self.tabs.library.visible {
+                let (w, h) = ui.window_size();
+                let y = TITLE_HEIGHT as f32 + if s.ready() { 62. } else { 32. };
+                let x = w - library::WIDTH;
+                if ui.input().pressed
+                    && ui.input().pointer.is_some_and(|(px, py)| px < x && py >= y)
+                {
+                    self.tabs.library.hide();
+                } else {
+                    ui.overlay(cpui::Place::At(x, y))
+                        .w(library::WIDTH)
+                        .h(h - y)
+                        .bg(PANEL)
+                        .shadow_md()
+                        .children_with_response(|ui| self.tabs.panel(ui, s, false));
+                }
             }
         });
         s.dispatch(ui);
@@ -186,6 +222,9 @@ impl App for Desktop {
         self.tabs.finish(ui, s);
         // A dialog can enqueue a write after the footer has been drawn.
         s.dispatch(ui);
+        if !ui.is_dialog_open("error") {
+            chrome::progress(ui, s);
+        }
     }
     fn close_requested(&mut self, _: cpui::Window) -> bool {
         !self.state.writing()

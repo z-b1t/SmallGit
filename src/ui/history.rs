@@ -85,7 +85,7 @@ fn reference(ui: &mut Ui<'_>, r: &git::Reference, compact: bool) {
         });
 }
 pub fn show(ui: &mut Ui<'_>, s: &mut State) {
-    let compact = ui.window_size().0 < 1200.;
+    let compact = ui.available_width() < 980.;
     ui.row()
         .w_fill()
         .h(38)

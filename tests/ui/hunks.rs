@@ -1,0 +1,106 @@
+use super::*;
+
+#[test]
+fn workspace_hunks_keep_the_index_and_worktree_separate() {
+    let (_tmp, g) = fixture();
+    let path = "开发说明.md";
+    let file = g.root.join(path);
+    let base: String = (1..=24).map(|i| format!("说明第 {i} 行\n")).collect();
+    fs::write(&file, &base).unwrap();
+    g.read(&["add", "--", path]).unwrap();
+    g.read(&["commit", "-qm", "加入开发说明"]).unwrap();
+    let first = base.replace("说明第 2 行", "本地启动方式");
+    let last = base.replace("说明第 23 行", "构建与发布");
+    let both = first.replace("说明第 23 行", "构建与发布");
+    fs::write(&file, &both).unwrap();
+    let mut w = WindowTest {
+        app: Desktop::new(Some(g.root.clone())),
+        ctx: Context::new(theme()),
+        screen: Offscreen::new(1400., 860. + TITLE_HEIGHT as f32, 1.).unwrap(),
+    };
+    w.wait();
+    assert!(!w.app.state.files_only);
+    assert_eq!(w.app.state.patch.headers.len(), 2);
+    w.screenshot("workspace-hunks");
+    w.click_nth(Role::Button, "暂存区块", 1);
+    let index = || g.read(&["show", &format!(":{path}")]).unwrap();
+    assert_eq!(index(), last.as_bytes());
+    assert_eq!(fs::read_to_string(&file).unwrap(), both);
+    w.app.state.choose(Source::Index, 0);
+    w.wait();
+    w.screenshot("index-hunk");
+    assert!(
+        !w.ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some("丢弃区块"))
+    );
+    w.click_control(Role::Button, "取消暂存区块");
+    assert_eq!(index(), base.as_bytes());
+    assert_eq!(fs::read_to_string(&file).unwrap(), both);
+    w.click_control(Role::Button, "暂存区块");
+    w.click_control(Role::Button, "丢弃区块");
+    w.settle();
+    assert_eq!(fs::read_to_string(&file).unwrap(), both);
+    w.click_control(Role::Button, "确认丢弃");
+    assert_eq!(fs::read_to_string(&file).unwrap(), first);
+    assert_eq!(index(), first.as_bytes());
+    w.app.state.select(Some(0));
+    w.wait();
+    assert!(
+        !w.ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .any(|(_, n)| matches!(n.label(), Some("暂存区块" | "取消暂存区块" | "丢弃区块")))
+    );
+}
+
+#[test]
+fn hunk_buttons_stay_visible_when_scrolling_wide_diffs() {
+    let (_tmp, g) = fixture();
+    g.read(&["config", "core.autocrlf", "true"]).unwrap();
+    let path = g.root.join("script.cs");
+    let long = "x".repeat(230);
+    let before = format!("class Item {{\r\n    // {long}\r\n    int count = 1;\r\n}}\r\n");
+    fs::write(&path, &before).unwrap();
+    g.read(&["add", "script.cs"]).unwrap();
+    g.read(&["commit", "-qm", "脚本"]).unwrap();
+    fs::write(&path, before.replace("= 1", "= 2")).unwrap();
+    let mut w = WindowTest {
+        app: Desktop::new(Some(g.root.clone())),
+        ctx: Context::new(theme()),
+        screen: Offscreen::new(960., 620. + TITLE_HEIGHT as f32, 1.).unwrap(),
+    };
+    w.wait();
+    w.ctx.input.shortcuts.push(Shortcut::command('1'));
+    w.wait();
+    let button_x = |w: &WindowTest| {
+        w.ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .map(|(_, n)| n)
+            .find(|n| n.role() == Role::Button && n.label() == Some("丢弃区块"))
+            .unwrap()
+            .bounds()
+            .unwrap()
+            .x0
+    };
+    let original_x = button_x(&w);
+    assert!(original_x > 800. && original_x < 930.);
+    w.ctx.input.pointer = Some((812., 265. + TITLE_HEIGHT as f32));
+    w.ctx.input.scroll_x = 650.;
+    w.frame();
+    w.settle();
+    w.screenshot("hunk-scrolled");
+    assert!((original_x - button_x(&w)).abs() < 2.);
+    w.click_control(Role::Button, "暂存区块");
+    assert_eq!(g.status().unwrap().staged.len(), 1);
+    w.click_control(Role::Button, "取消暂存区块");
+    w.click_control(Role::Button, "丢弃区块");
+    w.settle();
+    w.click_control(Role::Button, "确认丢弃");
+    assert_eq!(fs::read_to_string(path).unwrap(), before);
+}

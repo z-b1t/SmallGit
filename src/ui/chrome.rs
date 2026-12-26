@@ -246,8 +246,8 @@ pub fn top(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
             ],
         );
         menu(ui, s, "帮助", &[("关于 GitTools", About)]);
+        ui.spacer();
         if s.ready() {
-            ui.spacer();
             ui.text(s.repo.root.display())
                 .w(360)
                 .text_align(cpui::Align::End)
@@ -255,6 +255,7 @@ pub fn top(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
                 .text_color(Color::hex(0xdbeaff))
                 .text_size(12);
         }
+        tabs.library.toggle_button(ui, I::Menu, "本地仓库");
     });
     if !s.ready() {
         return;
@@ -358,7 +359,7 @@ pub fn top(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
     }
 }
 
-pub fn welcome(ui: &mut Ui<'_>, s: &mut State) {
+pub fn welcome(ui: &mut Ui<'_>, s: &mut State, library: &mut library::Library) {
     ui.column().fill().center().children(|ui| {
         ui.column().w(540).gap(14).children(|ui| {
             ui.row().gap(14).children(|ui| {
@@ -401,14 +402,18 @@ pub fn welcome(ui: &mut Ui<'_>, s: &mut State) {
                     s.open_path(PathBuf::from(s.input.trim().trim_matches('"')));
                 }
             });
-            if !s.recent.is_empty() {
-                ui.row().pt(14).children(|ui| {
+            if !library.is_empty() {
+                ui.row().w_fill().pt(14).children(|ui| {
                     ui.text("最近打开").font_semibold().text_color(MUTED);
+                    ui.spacer();
+                    if ui.button("全部本地仓库   Ctrl+P").ghost().small().clicked() {
+                        library.toggle();
+                    }
                 });
                 rule(ui);
                 ui.column().w_fill().children(|ui| {
                     let mut next = None;
-                    for path in &s.recent {
+                    for path in library.recent().take(8) {
                         let (_, r) = ui
                             .row()
                             .w_fill()
@@ -592,6 +597,43 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
         });
     });
 }
+fn stop_button(ui: &mut Ui<'_>, s: &State) {
+    if s.network_running()
+        && ui
+            .button("停止")
+            .small()
+            .outline()
+            .disabled(s.stopping())
+            .clicked()
+    {
+        s.stop();
+    }
+}
+
+pub fn progress(ui: &mut Ui<'_>, s: &State) {
+    let Some(label) = s.wait_label(ui) else {
+        return;
+    };
+    ui.overlay(cpui::Place::Center)
+        .rounded(9)
+        .border(1, LINE)
+        .bg(WHITE)
+        .shadow_md()
+        .px(22)
+        .py(17)
+        .children(|ui| {
+            ui.row().h(30).gap(12).center().children(|ui| {
+                ui.row().text_color(BLUE).children(|ui| {
+                    ui.spinner().size(26).aria_label(label);
+                });
+                ui.text(format_args!("正在{label}…"))
+                    .font_semibold()
+                    .text_size(14);
+                stop_button(ui, s);
+            });
+        });
+}
+
 pub fn footer(ui: &mut Ui<'_>, s: &State) {
     if s.files_only && s.ready() && !s.network_running() {
         return;
@@ -637,9 +679,7 @@ pub fn footer(ui: &mut Ui<'_>, s: &State) {
             ui.spacer();
             if let Some(label) = s.busy_label() {
                 ui.text(format_args!("正在{label}…")).text_color(BLUE);
-                if s.network_running() && ui.button("停止").small().outline().clicked() {
-                    s.stop();
-                }
+                stop_button(ui, s);
             } else if s.ready() {
                 ui.text("F5 刷新");
             } else {

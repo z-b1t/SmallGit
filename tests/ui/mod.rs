@@ -1,4 +1,7 @@
 mod commit;
+mod hunks;
+mod library_panel;
+mod progress;
 mod repositories;
 mod workspace;
 
@@ -156,12 +159,16 @@ impl WindowTest {
         self.settle();
     }
     fn click_control(&mut self, role: Role, label: &str) {
+        self.click_nth(role, label, 0);
+    }
+    fn click_nth(&mut self, role: Role, label: &str, index: usize) {
         let tree = self.ctx.accessibility();
         let rect = tree
             .nodes
             .iter()
             .map(|(_, node)| node)
-            .find(|node| node.role() == role && node.label() == Some(label))
+            .filter(|node| node.role() == role && node.label() == Some(label))
+            .nth(index)
             .and_then(|node| node.bounds())
             .unwrap_or_else(|| {
                 panic!(
