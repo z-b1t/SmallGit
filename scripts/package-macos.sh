@@ -1,8 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-if [[ "$(uname -s)" != Darwin || "$(uname -m)" != arm64 ]]; then
-  echo "请在 Apple Silicon Mac 上执行此脚本。" >&2
+if [[ "$(uname -s)" != Darwin ]]; then
+  echo "请在安装了 macOS SDK 和 aarch64-apple-darwin 目标的 Mac 上执行此脚本。" >&2
   exit 1
 fi
 

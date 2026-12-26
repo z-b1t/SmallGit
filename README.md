@@ -18,7 +18,9 @@ cargo test --release --locked --target aarch64-apple-darwin
 bash scripts/package-macos.sh
 ```
 
-推送到 `macos-arm64`、`master` 或推送 `v*` 标签会触发测试和打包。工作流进入默认分支后也可手动触发。产物保留 30 天，不自动发布 Release。本地脚本生成 `dist/GitTools-macOS-arm64.zip`。正式分发时在已配置的 Mac 上同时提供 `MACOS_SIGN_IDENTITY`（Developer ID Application）和 `MACOS_NOTARY_PROFILE`（notarytool 钥匙串配置名），脚本会签名、提交公证并附加票据。
+推送到 `macos-arm64`、`master` 或推送 `v*` 标签会触发测试和打包。工作流进入默认分支后也可手动触发。产物保留 30 天，不自动发布 Release。可通过仓库变量 `MACOS_BUILD_RUNNER` 选择 GitHub 的 macOS 运行器。测试使用运行器本机架构，应用始终指定 `aarch64-apple-darwin` 并用 `lipo` 检查为纯 arm64。
+
+本地脚本生成 `dist/GitTools-macOS-arm64.zip`。正式分发时在已配置的 Mac 上同时提供 `MACOS_SIGN_IDENTITY`（Developer ID Application）和 `MACOS_NOTARY_PROFILE`（notarytool 钥匙串配置名），脚本会签名、提交公证并附加票据。
 
 ## Windows 运行
 
