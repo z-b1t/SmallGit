@@ -1,6 +1,17 @@
 # GitTools
 
-Windows x64 上的轻量 Git 桌面客户端。由 Rust 和 CPUI 0.4.3 构建，调用本机 Git。当前版本为 0.5.1。
+轻量 Git 桌面客户端，支持 Windows x64 和 macOS Apple Silicon 试用版。由 Rust 和 CPUI 0.4.3 构建，调用本机 Git。当前版本为 0.5.2。
+
+## 下载
+
+在 [GitHub Releases](https://github.com/z-b1t/SmallGit/releases/latest) 下载最新版，也可以直接选择平台。
+
+- [Windows x64](https://github.com/z-b1t/SmallGit/releases/latest/download/GitTools-Windows-x64.zip) 解压后运行 `GitTools.exe`。
+- [macOS Apple Silicon](https://github.com/z-b1t/SmallGit/releases/latest/download/GitTools-macOS-arm64.zip) 适用于 macOS 13 及以上版本的 Apple 芯片 Mac。
+
+两个版本都需要本机安装 Git。下载页面同时提供 `SHA256SUMS.txt` 供核对文件。
+
+macOS 试用版使用临时签名，尚未经过 Apple 公证。安装说明和双平台构建脚本见 [macos-arm64 发布分支](https://github.com/z-b1t/SmallGit/tree/macos-arm64#macos-试用版)。
 
 ## 运行
 
