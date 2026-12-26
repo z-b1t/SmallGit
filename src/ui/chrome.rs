@@ -212,7 +212,7 @@ pub fn top(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
     let menu_bar = ui.row().h(32).w_fill().px(12).bg(HEADER);
     menu_bar.disabled(s.locked()).children(|ui| {
         ui.row().gap(7).pr(14).children(|ui| {
-            ui.icon(I::GitBranch).size(19).text_color(WHITE);
+            ui.image(&APP_ICON).size(20, 20);
             ui.text("GitTools")
                 .font_bold()
                 .text_size(14)
@@ -414,14 +414,7 @@ pub fn welcome(ui: &mut Ui<'_>, s: &mut State, library: &mut library::Library) {
     ui.column().fill().center().children(|ui| {
         ui.column().w(540).gap(14).children(|ui| {
             ui.row().gap(14).children(|ui| {
-                ui.row()
-                    .size(50, 50)
-                    .bg(BLUE)
-                    .rounded(10)
-                    .center()
-                    .children(|ui| {
-                        ui.icon(I::GitBranch).size(32).text_color(WHITE);
-                    });
+                ui.image(&APP_ICON).size(50, 50);
                 ui.column().gap(5).children(|ui| {
                     ui.text("打开本地仓库").text_size(22).font_semibold();
                     ui.text("选择 Git 项目目录，或将文件夹拖到窗口。").muted();

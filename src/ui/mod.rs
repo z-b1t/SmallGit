@@ -13,13 +13,17 @@ mod tabs;
 #[path = "../../tests/ui/mod.rs"]
 mod tests;
 
-use cpui::{App, Color, IconName as I, Key, Options, Shortcut, Theme, Ui};
+use cpui::{App, Bitmap, Color, IconName as I, Key, Options, Shortcut, Theme, Ui};
 use gittools::git::{self, Action, File, Git, Network, Patch, Repo, Scope, Source};
 use gittools::settings::Settings;
 use state::{Focus, Job, State};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use tabs::Tabs;
+
+static APP_ICON: LazyLock<Bitmap> = LazyLock::new(|| {
+    Bitmap::from_png(include_bytes!("../../assets/gittools.png")).expect("无法解码 GitTools 图标")
+});
 
 const WHITE: Color = Color::hex(0xffffff);
 const PANEL: Color = Color::hex(0xf5f7fa);
@@ -306,6 +310,7 @@ impl App for Desktop {
 
 pub(super) fn run(path: Option<PathBuf>) -> Result<(), cpui::Error> {
     let options = Options::new("GitTools")
+        .icon(APP_ICON.clone())
         .theme(theme())
         .decorations(!cfg!(windows))
         .size(1390, 860 + TITLE_HEIGHT)
