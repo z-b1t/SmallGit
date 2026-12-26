@@ -1,6 +1,53 @@
 use super::*;
 
 #[test]
+fn history_and_file_status_share_staging_layout_and_filter() {
+    let (_tmp, g) = fixture();
+    prepare(&g);
+    let mut w = WindowTest {
+        app: Desktop::new(Some(g.root.clone())),
+        ctx: Context::new(theme()),
+        screen: Offscreen::new(960., 620. + TITLE_HEIGHT as f32, 1.).unwrap(),
+    };
+    w.wait();
+    let layout = |w: &WindowTest| {
+        [
+            "文件列表显示方式",
+            "取消所有暂存",
+            "暂存所选",
+            "暂存文件 README.md",
+            "差异显示设置",
+            "暂存区块",
+        ]
+        .map(|label| {
+            let r = w.control_rect(Role::Button, label, 0);
+            (r.x0, r.width(), r.height())
+        })
+    };
+    let history = layout(&w);
+    w.click_control(Role::TextInput, "筛选更改的文件");
+    w.ctx.input.text.push_str("readme");
+    w.wait();
+    assert_eq!(w.app.state.selected_file().unwrap().path, "README.md");
+    w.ctx.input.shortcuts.push(Shortcut::command('1'));
+    w.wait();
+    assert!(w.app.state.files_only);
+    assert_eq!(layout(&w), history);
+    assert_eq!(w.app.state.selected_file().unwrap().path, "README.md");
+    w.ctx.input.shortcuts.push(Shortcut::command('2'));
+    w.wait();
+    w.click_control(Role::Label, "优化背包物品的堆叠逻辑");
+    assert_eq!(w.app.state.commit, Some(0));
+    w.click_control(Role::Label, "未提交的更改");
+    assert_eq!(w.app.state.editor.search, "readme");
+    assert_eq!(w.app.state.selected_file().unwrap().path, "README.md");
+    w.click_control(Role::Button, "暂存所有");
+    assert_eq!(g.status().unwrap().staged.len(), 2);
+    assert_eq!(w.app.state.selected.as_ref().unwrap().0, Source::Index);
+    assert_eq!(w.app.state.selected_file().unwrap().path, "README.md");
+}
+
+#[test]
 fn real_workspace_interactions() {
     let (_tmp, g) = fixture();
     let caption = TITLE_HEIGHT as f32;
@@ -24,7 +71,10 @@ fn real_workspace_interactions() {
     w.screenshot("history");
     w.click(480., 198. + caption);
     assert_eq!(w.app.state.commit, None);
-    w.click(654., 670. + caption);
+    w.click_control(
+        Role::Button,
+        "暂存文件 Assets/Scripts/Game/PlayerInventory.cs",
+    );
     assert_eq!(g.status().unwrap().staged.len(), 2);
     assert_eq!(w.app.state.repo.status.staged.len(), 2);
     assert_eq!(w.app.state.selected.as_ref().unwrap().0, Source::Index);
@@ -88,4 +138,57 @@ fn blue_caption_and_window_controls() {
     ctx.set_window_maximized(true);
     assert_eq!(click(&mut ctx, 931.).window_maximized, Some(false));
     assert!(click(&mut ctx, 977.).request_close);
+}
+
+#[test]
+fn file_views_are_invalidated_even_when_the_file_count_stays_the_same() {
+    let mut state = State::default();
+    state.editor.search = "OLD".into();
+    let mut repo = Repo::default();
+    repo.status.work.push(File {
+        code: 'R',
+        path: "after".into(),
+        old: Some("old".into()),
+    });
+    state.install(repo, Focus::Keep);
+    let view = state.file_view(&Source::Work);
+    assert_eq!(view.rows, [0]);
+    assert!(std::sync::Arc::ptr_eq(
+        &view,
+        &state.file_view(&Source::Work)
+    ));
+    assert!(state.file_view(&Source::Index).rows.is_empty());
+    let mut repo = Repo::default();
+    repo.status.work.push(File {
+        code: 'M',
+        path: "other".into(),
+        old: None,
+    });
+    state.install(repo, Focus::Keep);
+    assert!(state.file_view(&Source::Work).rows.is_empty());
+    assert!(state.selected_file().is_none());
+    state.editor.search = "otHeR".into();
+    assert_eq!(state.file_view(&Source::Work).rows, [0]);
+    state.suspend();
+    assert!(state.repo.status.work.is_empty());
+    assert!(state.repo.log.is_empty() && state.patch.lines.is_empty());
+}
+
+#[test]
+fn large_first_search_preserves_indices_across_sort_and_filter_changes() {
+    let mut state = State::default();
+    state.repo.status.work = (0..16_385)
+        .map(|i| File {
+            code: 'M',
+            path: format!("dir/{:05}", 16_385 - i),
+            old: matches!(i, 42 | 16_380).then(|| "旧名-File".into()),
+        })
+        .collect();
+    state.editor.search = "旧名-FILE".into();
+    state.editor.by_path = true;
+    assert_eq!(state.file_view(&Source::Work).rows, [16_380, 42]);
+    state.editor.by_path = false;
+    assert_eq!(state.file_view(&Source::Work).rows, [42, 16_380]);
+    state.editor.search = "dir/00001".into();
+    assert_eq!(state.file_view(&Source::Work).rows, [16_384]);
 }

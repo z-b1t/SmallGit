@@ -1,17 +1,259 @@
+mod preload;
+
 use super::*;
+use std::{fs, sync::mpsc, thread};
+
+const CACHED_TABS: usize = 3;
+
+pub struct TabLoad {
+    pub root: PathBuf,
+    scope: Scope,
+    preview: Option<(Source, File)>,
+    preload: bool,
+}
+
+pub struct TabResult {
+    root: PathBuf,
+    data: git::Result<TabData>,
+}
+
+enum TabData {
+    Prepared(Box<State>),
+    Refresh {
+        repo: Box<Repo>,
+        preview: Option<Box<(Source, File, Patch)>>,
+    },
+}
+
+impl TabLoad {
+    pub fn read(self, git: &Git) -> TabResult {
+        let data = git.load(self.scope).and_then(|repo| {
+            if !library::same_path(&self.root, &repo.root) {
+                return Err("仓库目录已发生变化，请重新打开。".into());
+            }
+            if self.preload {
+                // Build file indices and the initial patch off the UI thread.
+                let mut tab = State::prepare_restored(repo, git);
+                tab.preload_bytes = preload::estimate_bytes(&tab.repo, &tab.patch);
+                return Ok(TabData::Prepared(tab));
+            }
+            // Keep the cached diff visible until its replacement is ready. A
+            // changed file or source will go through the normal selection path.
+            let preview = self.preview.and_then(|(source, file)| {
+                let files = match source {
+                    Source::Work => &repo.status.work,
+                    Source::Index => &repo.status.staged,
+                    Source::History { .. } => return None,
+                };
+                if !files.contains(&file) {
+                    return None;
+                }
+                let patch = git.patch(&source, &file).ok()?;
+                Some(Box::new((source, file, patch)))
+            });
+            Ok(TabData::Refresh {
+                repo: Box::new(repo),
+                preview,
+            })
+        });
+        TabResult {
+            root: self.root,
+            data,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Session {
+    roots: Vec<PathBuf>,
+    active: usize,
+    skipped: usize,
+}
+
+impl Session {
+    // The first line is the active tab's zero-based index in the original order.
+    pub fn read(contents: &str) -> Self {
+        let mut lines = contents.trim_start_matches('\u{feff}').lines();
+        let selected = lines
+            .next()
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(0);
+        let mut session = Self::default();
+        for (i, line) in lines.enumerate() {
+            let root = PathBuf::from(line);
+            if !root.is_absolute() {
+                session.skipped += 1;
+                continue;
+            }
+            let index = session
+                .roots
+                .iter()
+                .position(|p| library::same_path(p, &root))
+                .unwrap_or_else(|| {
+                    session.roots.push(root);
+                    session.roots.len() - 1
+                });
+            if i == selected {
+                session.active = index;
+            }
+        }
+        session
+    }
+}
 
 // The active state stays in Desktop so the workspace can borrow it independently
 // of the tab strip. Inactive states retain their draft, filters and selection.
-#[derive(Default)]
 pub struct Tabs {
     pub library: library::Library,
     other: Vec<State>,
     active: usize,
     next: Option<usize>,
     close: Option<usize>,
+    closing_active: bool,
+    validation: Option<mpsc::Receiver<PathBuf>>,
+    preload: preload::Queue,
 }
 
 impl Tabs {
+    pub fn startup(
+        library: library::Library,
+        current: &mut State,
+        path: &mut Option<PathBuf>,
+    ) -> Self {
+        if let Some(file) = library.tabs_file()
+            && let Ok(contents) = fs::read_to_string(file)
+            && !contents.is_empty()
+        {
+            current.request(Job::Restore(contents, path.take()));
+        }
+        Self {
+            library,
+            other: Vec::new(),
+            active: 0,
+            next: None,
+            close: None,
+            closing_active: false,
+            validation: None,
+            preload: preload::Queue::default(),
+        }
+    }
+
+    pub fn restore(
+        &mut self,
+        current: &mut State,
+        mut session: Session,
+        opened: Option<git::Result<Box<Repo>>>,
+        ui: &mut Ui<'_>,
+    ) {
+        if session.skipped > 0 {
+            ui.toast(format_args!("已跳过 {} 个不可用的仓库", session.skipped));
+        }
+        let repo = match opened {
+            Some(Ok(repo)) => {
+                session.active = session
+                    .roots
+                    .iter()
+                    .position(|p| library::same_path(p, &repo.root))
+                    .unwrap_or_else(|| {
+                        session.roots.push(repo.root.clone());
+                        session.roots.len() - 1
+                    });
+                Some(*repo)
+            }
+            Some(Err(e)) => {
+                current.error = e;
+                ui.open_dialog("error");
+                None
+            }
+            None => None,
+        };
+        if session.roots.is_empty() {
+            return;
+        }
+        self.active = session.active;
+        // The active repository always gets the first load exclusively.
+        self.other = session.roots.into_iter().map(State::restored_tab).collect();
+        let mut selected = self.other.remove(self.active);
+        selected.error = std::mem::take(&mut current.error);
+        *current = selected;
+        if let Some(repo) = repo {
+            self.library.remember(&repo);
+            current.reopen(repo);
+        }
+        // Never wait for a disconnected drive before displaying the selected repo.
+        if !self.other.is_empty() {
+            self.preload.schedule();
+            let roots: Vec<_> = self.other.iter().map(|s| s.repo.root.clone()).collect();
+            let (send, receive) = mpsc::channel();
+            self.validation = Some(receive);
+            let wake = ui.waker();
+            thread::spawn(move || {
+                for path in roots {
+                    if !path.join(".git").exists() {
+                        if send.send(path).is_err() {
+                            return;
+                        }
+                        wake.wake();
+                    }
+                }
+            });
+        }
+    }
+    pub fn poll_validation(&mut self, ui: &mut Ui<'_>, current: &mut State) {
+        // Pending tab clicks and close confirmations refer to tab indices.
+        if self.close.is_some() || self.next.is_some() || current.tab_target().is_some() {
+            return;
+        }
+        while let Some(rx) = &self.validation {
+            match rx.try_recv() {
+                Ok(path) => {
+                    if let Some(i) = self.index_of(current, &path)
+                        && i != self.active
+                        && self.at(current, i).restoring()
+                    {
+                        self.remove(current, i);
+                        ui.toast("已跳过不可用的仓库");
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => self.validation = None,
+            }
+        }
+    }
+    pub fn scopes(&self, current: &State) -> Vec<(PathBuf, Scope)> {
+        self.other
+            .iter()
+            .chain(std::iter::once(current))
+            .filter(|s| s.repo.scope != Scope::default())
+            .map(|s| (s.repo.root.clone(), s.repo.scope.clone()))
+            .collect()
+    }
+
+    pub fn save(&self, current: &State) -> std::io::Result<()> {
+        let Some(file) = self.library.tabs_file() else {
+            return Ok(());
+        };
+        let mut contents = String::new();
+        if current.ready() {
+            // Persist a confirmed close even while the replacement is loading.
+            let selected = current
+                .tab_target()
+                .and_then(|root| self.index_of(current, root))
+                .unwrap_or(self.active);
+            let selected = selected - usize::from(self.closing_active && selected > self.active);
+            contents.push_str(&selected.to_string());
+            for i in 0..=self.other.len() {
+                if self.closing_active && i == self.active {
+                    continue;
+                }
+                let root = &self.at(current, i).repo.root;
+                contents.push('\n');
+                contents.push_str(&root.to_string_lossy());
+            }
+        }
+        library::save_records(&file, &contents)
+    }
+
     fn at<'a>(&'a self, current: &'a State, i: usize) -> &'a State {
         match i.cmp(&self.active) {
             std::cmp::Ordering::Equal => current,
@@ -24,7 +266,9 @@ impl Tabs {
             let next = self
                 .other
                 .remove(if to < self.active { to } else { to - 1 });
+            current.park();
             let previous = std::mem::replace(current, next);
+            current.preload_bytes = 0;
             let position = if to < self.active {
                 self.active - 1
             } else {
@@ -32,17 +276,120 @@ impl Tabs {
             };
             self.other.insert(position, previous);
             self.active = to;
-            self.library.remember(&current.repo);
+            self.trim_cache();
         }
-        current.refresh();
+    }
+    fn trim_cache(&mut self) {
+        let cached = self
+            .other
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.preload_bytes == 0 && !s.suspended() && !s.restoring());
+        if cached.clone().count() > CACHED_TABS
+            && let Some((oldest, _)) = cached.min_by_key(|(_, s)| s.last_used)
+        {
+            self.other[oldest].suspend();
+        }
+    }
+    // Warm tabs display their own content immediately. For a cold tab retain
+    // the current workspace and its title until the target has been verified.
+    fn activate(&mut self, current: &mut State, to: usize, closing: bool) {
+        if self.closing_active && to == self.active {
+            return;
+        }
+        if current
+            .tab_target()
+            .is_some_and(|p| *p == self.at(current, to).repo.root)
+        {
+            return;
+        }
+        let closing = closing || self.closing_active;
+        current.cancel_tab();
+        let target = self.at(current, to);
+        let warm = !target.suspended() && !target.restoring();
+        let load = TabLoad {
+            preload: false,
+            root: target.repo.root.clone(),
+            scope: target.repo.scope.clone(),
+            preview: target
+                .selected
+                .as_ref()
+                .zip(target.selected_file())
+                .filter(|((src, _), _)| !matches!(src, Source::History { .. }))
+                .map(|((src, _), f)| (src.clone(), f.clone())),
+        };
+        self.closing_active = closing && !warm;
+        if warm {
+            let previous = self.active;
+            self.switch(current, to);
+            if closing {
+                self.remove(current, previous);
+            }
+        }
+        if let Some(task) = self.preload.take(&load.root) {
+            current.adopt_tab(task);
+        } else {
+            current.request(Job::Tab(Box::new(load)));
+        }
+    }
+    pub fn loaded(&mut self, current: &mut State, result: TabResult, ui: &mut Ui<'_>) {
+        let close_previous = std::mem::take(&mut self.closing_active);
+        let Some(to) = self.index_of(current, &result.root) else {
+            return;
+        };
+        match result.data {
+            Ok(data) => {
+                let previous = self.active;
+                self.switch(current, to);
+                if close_previous {
+                    self.remove(current, previous);
+                }
+                match data {
+                    TabData::Prepared(tab) => {
+                        *current = *tab;
+                        current.preload_bytes = 0;
+                    }
+                    TabData::Refresh { repo, preview } => {
+                        current.finish_tab(*repo, preview.map(|v| *v));
+                    }
+                }
+                self.library.remember(&current.repo);
+            }
+            Err(_) if self.at(current, to).restoring() => {
+                ui.toast(format_args!(
+                    "无法恢复仓库「{}」，已跳过",
+                    self.at(current, to).repo.name()
+                ));
+                self.remove(current, to);
+                if close_previous {
+                    self.remove(current, self.active);
+                }
+            }
+            Err(error) => {
+                if to == self.active {
+                    current.suspend();
+                }
+                current.error = format!(
+                    "无法读取仓库「{}」。{error}",
+                    self.at(current, to).repo.name()
+                );
+                ui.open_dialog("error");
+            }
+        }
+        ui.request_repaint();
     }
     pub fn open(&mut self, current: &mut State, repo: Repo) {
+        self.preload.cancel(&repo.root);
         if current.ready() {
             if let Some(i) = self.index_of(current, &repo.root) {
                 self.switch(current, i);
+                self.library.remember(&repo);
+                current.reopen(repo);
                 return;
             }
+            current.park();
             self.other.insert(self.active, std::mem::take(current));
+            self.trim_cache();
             self.active = self.other.len();
         }
         self.library.remember(&repo);
@@ -60,19 +407,30 @@ impl Tabs {
             }
         }
     }
+    pub fn skip_unavailable(&mut self, current: &mut State) {
+        if self.other.is_empty() {
+            *current = State::default();
+        } else {
+            self.active = self.active.min(self.other.len() - 1);
+            *current = self.other.remove(self.active);
+            current.preload_bytes = 0;
+            if !current.restoring() {
+                current.refresh();
+            }
+        }
+    }
     fn remove(&mut self, current: &mut State, i: usize) {
         if i != self.active {
-            self.other.remove(if i < self.active { i } else { i - 1 });
+            let removed = self.other.remove(if i < self.active { i } else { i - 1 });
+            self.preload.cancel(&removed.repo.root);
             if i < self.active {
                 self.active -= 1;
             }
         } else if self.other.is_empty() {
             *current = State::default();
         } else {
-            self.active = i.min(self.other.len() - 1);
-            *current = self.other.remove(self.active);
-            self.library.remember(&current.repo);
-            current.refresh();
+            let to = if i < self.other.len() { i + 1 } else { i - 1 };
+            self.activate(current, to, true);
         }
     }
     pub fn finish(&mut self, ui: &mut Ui<'_>, current: &mut State) {
@@ -80,17 +438,19 @@ impl Tabs {
             current.close_tab = false;
             self.close = Some(self.active);
         }
-        if !current.locked()
+        if (!current.locked() || current.tab_target().is_some())
             && let Some(to) = self.next.take()
-            && to != self.active
+            && (to != self.active || current.tab_target().is_some())
         {
-            self.switch(current, to);
+            self.activate(current, to, false);
+            ui.request_repaint();
         }
         if let Some(i) = self.close {
             let target = self.at(current, i);
             if target.draft.is_empty() {
                 self.close = None;
                 self.remove(current, i);
+                ui.request_repaint();
                 return;
             }
             if !ui.is_dialog_open("close-tab") {
@@ -111,6 +471,7 @@ impl Tabs {
             if confirmed {
                 self.close = None;
                 self.remove(current, i);
+                ui.request_repaint();
             }
         }
     }
@@ -131,6 +492,7 @@ impl Tabs {
                 for i in first..first + visible {
                     let active = i == self.active;
                     let repo = &self.at(current, i).repo;
+                    let loading = current.tab_target().is_some_and(|p| p == &repo.root);
                     let color = if active { INK } else { WHITE };
                     let mut close = false;
                     let mut switch = false;
@@ -148,11 +510,15 @@ impl Tabs {
                         .rounded_t(4)
                         .children(|ui| {
                             let (_, tab) = ui.row().fill().gap(7).children_with_response(|ui| {
-                                ui.icon(I::FolderOpen).size(15).text_color(if active {
-                                    BLUE
+                                if loading {
+                                    ui.spinner().size(15).aria_label("更新仓库");
                                 } else {
-                                    WHITE
-                                });
+                                    ui.icon(I::FolderOpen).size(15).text_color(if active {
+                                        BLUE
+                                    } else {
+                                        WHITE
+                                    });
+                                }
                                 ui.text(repo.name())
                                     .font_semibold()
                                     .text_color(color)
@@ -174,7 +540,7 @@ impl Tabs {
                     if switch {
                         self.next = Some(i);
                     }
-                    if close {
+                    if close && !current.locked() {
                         self.close = Some(i);
                     }
                 }
@@ -187,7 +553,7 @@ impl Tabs {
                     .children_with_response(|ui| {
                         ui.icon(I::Plus).size(18).text_color(WHITE);
                     });
-                if add.clicked() {
+                if add.clicked() && !current.locked() {
                     chrome::browse(ui, current);
                 }
                 self.library

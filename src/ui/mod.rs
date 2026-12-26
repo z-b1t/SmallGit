@@ -29,30 +29,33 @@ const VIOLET: Color = Color::hex(0x7653c9);
 const RED: Color = Color::hex(0xbf3942);
 const HEADER: Color = Color::hex(0x0b489f);
 const TITLE_HEIGHT: u32 = if cfg!(windows) { 30 } else { 0 };
+const HISTORY_MIN_HEIGHT: f32 = 200.;
+const SPLITTER: f32 = 5.;
 
 struct Desktop {
+    focused: bool,
     pending_open: Option<PathBuf>,
     tabs: Tabs,
     state: State,
     sidebar: f32,
     lower: f32,
-    files: f32,
-    staged: f32,
+    detail_width: f32,
 }
 impl Desktop {
     fn new(path: Option<PathBuf>) -> Self {
+        Self::with_library(path, library::Library::default())
+    }
+    fn with_library(mut path: Option<PathBuf>, library: library::Library) -> Self {
         let mut state = State::default();
-        if let Some(path) = path {
-            state.open_path(path);
-        }
+        let tabs = Tabs::startup(library, &mut state, &mut path);
         Self {
-            pending_open: None,
-            tabs: Tabs::default(),
+            focused: false,
+            pending_open: path,
+            tabs,
             state,
             sidebar: 206.,
             lower: 330.,
-            files: 460.,
-            staged: 119.,
+            detail_width: 460.,
         }
     }
 }
@@ -80,10 +83,29 @@ fn center(ui: &mut Ui<'_>, text: &str) {
     });
 }
 
+fn branch_line<'u, 'a>(
+    ui: &'u mut Ui<'a>,
+    head: &git::Head,
+    before: impl std::fmt::Display,
+    after: impl std::fmt::Display,
+) -> cpui::Element<'u, 'a, cpui::RichText<()>> {
+    ui.rich_text(|line| {
+        line.text(before);
+        if head.branch.is_empty() {
+            line.text(head.label());
+        } else {
+            line.bold(&head.branch);
+        }
+        line.text(after);
+    })
+    .w_fill()
+}
+
 impl App for Desktop {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         ui.set_toast_position(cpui::ToastPosition::TopCenter);
         let s = &mut self.state;
+        self.tabs.poll_validation(ui, s);
         s.poll(ui, &mut self.tabs);
         // CPUI exposes a picker result for only one frame. It may arrive after
         // Windows restores focus and while a previous Git operation is running.
@@ -132,18 +154,20 @@ impl App for Desktop {
             } else if s.ready() && ui.shortcut_pressed(Shortcut::command('w')) {
                 s.close_tab = true;
             } else if ui.key_pressed(Key::F5)
-                || (focused && !s.active && !s.busy() && !ui.input().pressed)
+                || (focused && !self.focused && !s.busy() && !ui.input().pressed)
             {
                 s.refresh();
             } else if s.ready() && ui.shortcut_pressed(Shortcut::command('1')) {
                 s.files_only = true;
-                s.select(None);
+                if s.commit.is_some() {
+                    s.select(None);
+                }
             } else if s.ready() && ui.shortcut_pressed(Shortcut::command('2')) {
                 s.files_only = false;
             }
         }
-        s.active = focused;
-        let title = if s.ready() {
+        self.focused = focused;
+        let title = if s.ready() && !s.restoring() {
             format!(
                 "{}  ·  {}  —  GitTools",
                 s.repo.name(),
@@ -154,15 +178,29 @@ impl App for Desktop {
         };
         ui.set_title(&title);
         #[cfg(windows)]
-        chrome::title_bar(ui, &title);
-        ui.column().fill().disabled(s.locked()).children(|ui| {
+        chrome::title_bar(ui, s);
+        // Only the tab strip stays interactive during a read-only tab switch.
+        let switching = s.tab_target().is_some();
+        let locked = s.locked() && !switching;
+        ui.column().fill().disabled(locked).children(|ui| {
             chrome::top(ui, s, &mut self.tabs);
+            if s.restoring() {
+                ui.spacer();
+                return;
+            }
             let docked = self.tabs.library.docked(ui.window_size().0);
-            let reserved = if docked { library::WIDTH } else { 0. };
-            ui.row().fill().children(|ui| {
+            ui.row().fill().disabled(switching).children(|ui| {
                 ui.column().fill().children(|ui| {
-                    if s.ready() {
-                        let sidebar = self.sidebar;
+                    if s.suspended() {
+                        center(
+                            ui,
+                            if s.busy() {
+                                "正在读取仓库…"
+                            } else {
+                                "无法读取仓库，按 F5 重试。草稿已保留。"
+                            },
+                        );
+                    } else if s.ready() {
                         ui.key(s.repo.root.clone(), |ui| {
                             ui.resizable(&mut self.sidebar)
                                 .min(172)
@@ -171,21 +209,26 @@ impl App for Desktop {
                                 .first(|ui| chrome::sidebar(ui, s))
                                 .second(|ui| {
                                     if s.files_only {
-                                        composer::page(ui, s, sidebar + reserved);
+                                        composer::workspace(ui, s, None);
                                     } else {
+                                        let lower = self.lower;
                                         ui.resizable(&mut self.lower)
                                             .vertical()
                                             .size_second()
                                             .min(195)
-                                            .min_rest(175)
+                                            .min_rest(HISTORY_MIN_HEIGHT)
                                             .first(|ui| history::show(ui, s))
                                             .second(|ui| {
-                                                changes::show(
-                                                    ui,
-                                                    s,
-                                                    &mut self.files,
-                                                    &mut self.staged,
-                                                )
+                                                if let Some(i) = s.commit {
+                                                    changes::commit_details(
+                                                        ui,
+                                                        s,
+                                                        i,
+                                                        &mut self.detail_width,
+                                                    );
+                                                } else {
+                                                    composer::workspace(ui, s, Some(lower));
+                                                }
                                             });
                                     }
                                 });
@@ -208,6 +251,7 @@ impl App for Desktop {
                     self.tabs.library.hide();
                 } else {
                     ui.overlay(cpui::Place::At(x, y))
+                        .disabled(switching)
                         .w(library::WIDTH)
                         .h(h - y)
                         .bg(PANEL)
@@ -216,18 +260,26 @@ impl App for Desktop {
                 }
             }
         });
-        s.dispatch(ui);
+        s.dispatch(ui, &self.tabs);
         chrome::footer(ui, s);
         dialogs::show(ui, s);
         self.tabs.finish(ui, s);
         // A dialog can enqueue a write after the footer has been drawn.
-        s.dispatch(ui);
+        s.dispatch(ui, &self.tabs);
         if !ui.is_dialog_open("error") {
             chrome::progress(ui, s);
         }
+        self.tabs.preload(ui, s);
     }
     fn close_requested(&mut self, _: cpui::Window) -> bool {
-        !self.state.writing()
+        if self.state.writing() {
+            return false;
+        }
+        // An early close during startup must not overwrite the saved tabs with an empty list.
+        if self.state.ready() || !self.state.busy() {
+            let _ = self.tabs.save(&self.state);
+        }
+        true
     }
 }
 

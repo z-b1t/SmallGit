@@ -89,6 +89,7 @@ pub struct Patch {
     raw: Option<Arc<[u8]>>,
     pub headers: Vec<usize>,
     pub lines: Vec<Line>,
+    pub max_width: usize,
     pub note: String,
     pub adds: usize,
     pub dels: usize,
@@ -130,6 +131,7 @@ impl Patch {
                 return Self::note("差异行过长或超过 20,000 行，已停止预览。");
             }
             if raw.starts_with("@@ ") {
+                patch.max_width = patch.max_width.max(raw.chars().count());
                 patch.headers.push(patch.lines.len());
                 let Some((old, new)) = spans(raw) else {
                     return Self::note("无法解析差异行号");
@@ -152,11 +154,21 @@ impl Patch {
                 let right = matches!(kind, '+' | ' ').then_some(*new);
                 patch.adds += usize::from(kind == '+');
                 patch.dels += usize::from(kind == '-');
+                let body = raw.get(1..).unwrap_or_default();
+                let text = if body.contains('\t') {
+                    body.replace('\t', "    ")
+                } else {
+                    body.to_owned()
+                };
+                // UTF-8 byte length is an upper bound on the character count.
+                if text.len() > patch.max_width {
+                    patch.max_width = patch.max_width.max(text.chars().count());
+                }
                 patch.lines.push(Line {
                     old: left,
                     new: right,
                     kind,
-                    text: raw.get(1..).unwrap_or_default().replace('\t', "    "),
+                    text,
                 });
                 *old += usize::from(left.is_some());
                 *new += usize::from(right.is_some());

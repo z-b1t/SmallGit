@@ -321,3 +321,59 @@ fn repeated_context_targets_the_selected_hunk_after_earlier_insertions() {
         format!("{prefix}{base}")
     );
 }
+
+#[test]
+fn indexed_batch_rejects_changed_rename_and_keeps_the_index_intact() {
+    let tmp = Fixture::new();
+    let g = tmp.repo();
+    change(&g, "before", "rename");
+    g.read(&["mv", "before", "after"]).unwrap();
+    for i in 0..8 {
+        write(&g, &format!("file {i}"), "new file");
+    }
+    let work = g.status().unwrap().work;
+    act(
+        &g,
+        Action::StageMany {
+            files: work,
+            add: true,
+        },
+    );
+    let status = g.status().unwrap();
+    assert_eq!(status.staged.len(), 9);
+    let mut changed = status.staged.clone();
+    let renamed = changed.iter_mut().find(|f| f.code == 'R').unwrap();
+    renamed.old = Some("other".into());
+    assert!(
+        g.execute(
+            &status.head,
+            &Action::StageMany {
+                files: changed,
+                add: false
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(g.status().unwrap().index, status.index);
+    act(
+        &g,
+        Action::StageMany {
+            files: status.staged,
+            add: false,
+        },
+    );
+    assert!(g.status().unwrap().staged.is_empty());
+    assert!(g.root.join("after").is_file());
+}
+
+#[test]
+fn oversized_preview_returns_a_note_and_does_not_affect_following_commands() {
+    let tmp = Fixture::new();
+    let g = tmp.repo();
+    write(&g, "large", &"0123456789abcdef\n".repeat(200_000));
+    let file = g.status().unwrap().work.remove(0);
+    let patch = g.patch(&Source::Work, &file).unwrap();
+    assert!(patch.note.contains("2 MiB"));
+    assert!(patch.lines.is_empty());
+    assert_eq!(g.status().unwrap().work, [file]);
+}

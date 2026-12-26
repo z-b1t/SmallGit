@@ -26,6 +26,11 @@ pub struct Reference {
     pub upstream: String,
     destination: Option<(String, String)>,
 }
+impl Reference {
+    pub fn is_current_branch(&self, head: &Head) -> bool {
+        self.group == 0 && self.name == head.branch
+    }
+}
 #[derive(Default, Debug)]
 pub struct Commit {
     pub oid: String,
@@ -37,7 +42,7 @@ pub struct Commit {
     pub search: String,
     pub graph: graph::Row,
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Scope {
     pub reference: Option<String>,
     pub remote: bool,
@@ -64,13 +69,67 @@ pub struct Repo {
     pub log: Vec<Commit>,
     pub scope: Scope,
     pub more: bool,
+    pub layout: graph::Layout,
+}
+
+struct Cursor {
+    loaded: usize,
+    last: String,
+    layout: graph::Layout,
+}
+
+pub struct HistoryQuery {
+    pub scope: Scope,
+    head: Head,
+    refs: Vec<Reference>,
+    cursor: Option<Cursor>,
+}
+
+pub struct HistoryPage {
+    pub scope: Scope,
+    pub log: Vec<Commit>,
+    pub more: bool,
+    pub layout: graph::Layout,
+    pub append: bool,
 }
 impl Repo {
+    pub fn history_query(&self, scope: Scope) -> HistoryQuery {
+        let cursor = if self.more
+            && scope.count > self.scope.count
+            && scope.reference == self.scope.reference
+            && scope.remote == self.scope.remote
+        {
+            self.log.last().map(|last| Cursor {
+                loaded: self.log.len(),
+                last: last.oid.clone(),
+                layout: self.layout.clone(),
+            })
+        } else {
+            None
+        };
+        HistoryQuery {
+            scope,
+            head: self.current().clone(),
+            refs: self.refs.clone(),
+            cursor,
+        }
+    }
+
+    pub fn apply_page(&mut self, page: HistoryPage) {
+        if page.append {
+            self.log.extend(page.log);
+        } else {
+            self.log = page.log;
+        }
+        self.scope = page.scope;
+        self.more = page.more;
+        self.layout = page.layout;
+    }
     pub fn push_target(&self) -> Option<(&str, &str)> {
         let head = self
             .refs
             .iter()
-            .find(|r| r.group == 0 && r.name == self.current().branch)?;
+            .find(|r| r.is_current_branch(self.current()))?;
         let (remote, branch) = head.destination.as_ref()?;
         self.remotes.contains(remote).then_some((remote, branch))
     }
@@ -177,7 +236,10 @@ impl Git {
         }
         Ok(refs)
     }
-    pub fn load(&self, mut scope: Scope) -> Result<Repo> {
+    pub fn load(&self, scope: Scope) -> Result<Repo> {
+        self.load_with_scope(|_| scope)
+    }
+    pub fn load_with_scope(&self, select: impl FnOnce(&std::path::Path) -> Scope) -> Result<Repo> {
         let dir = self.text(&["rev-parse", "--show-toplevel"])?;
         if dir.is_empty() {
             return Err("请选择包含工作区的 Git 仓库".into());
@@ -186,9 +248,25 @@ impl Git {
             root: PathBuf::from(dir),
             cancel: self.cancel.clone(),
         };
-        let status = repo.status()?;
-        let refs = repo.refs()?;
-        let remotes = repo.text(&["remote"])?.lines().map(str::to_owned).collect();
+        let mut scope = select(&repo.root);
+        // Independent reads run in three bounded lanes. Only the message log
+        // depends on status, and the history scope depends on the refs.
+        let ((status, recent_messages), refs, remotes, author) = std::thread::scope(|threads| {
+            let metadata = threads.spawn(|| repo.metadata());
+            let refs = threads.spawn(|| repo.refs());
+            let remotes = repo.text(&["remote"])?;
+            let author = repo
+                .text(&["var", "GIT_AUTHOR_IDENT"])
+                .ok()
+                .and_then(|line| line.rsplit_once("> ").map(|(name, _)| format!("{name}>")))
+                .unwrap_or_else(|| "未设置 Git 用户名或邮箱".into());
+            Ok::<_, String>((
+                metadata.join().map_err(|_| "读取仓库信息失败")??,
+                refs.join().map_err(|_| "读取引用失败")??,
+                remotes.lines().map(str::to_owned).collect(),
+                author,
+            ))
+        })?;
         if scope
             .reference
             .as_ref()
@@ -196,15 +274,34 @@ impl Git {
         {
             scope.reference = None;
         }
-        let author = repo
-            .text(&["var", "GIT_AUTHOR_IDENT"])
-            .ok()
-            .and_then(|line| line.rsplit_once("> ").map(|(name, _)| format!("{name}>")))
-            .unwrap_or_else(|| "未设置 Git 用户名或邮箱".into());
+        let mut data = Repo {
+            comparison: None,
+            author,
+            recent_messages,
+            root: repo.root.clone(),
+            status,
+            refs,
+            remotes,
+            log: Vec::new(),
+            scope,
+            more: false,
+            layout: graph::Layout::default(),
+        };
+        data.comparison = data
+            .push_target()
+            .and_then(|(r, b)| repo.comparison_url(r, b));
+        let page = repo
+            .history(&data.scope, data.current(), &data.refs, None)?
+            .ok_or("读取历史失败")?;
+        data.apply_page(page);
+        Ok(data)
+    }
+    fn metadata(&self) -> Result<(Status, Vec<String>)> {
+        let status = self.status()?;
         let recent_messages = if status.head.oid.is_empty() {
             Vec::new()
         } else {
-            let messages = repo.read(&[
+            let messages = self.read(&[
                 "log",
                 "-10",
                 "--no-show-signature",
@@ -219,26 +316,47 @@ impl Git {
                 .map(|s| s.trim_end().to_owned())
                 .collect()
         };
-        let mut data = Repo {
-            comparison: None,
-            author,
-            recent_messages,
-            root: repo.root.clone(),
-            status,
-            refs,
-            remotes,
-            log: Vec::new(),
-            scope,
-            more: false,
-        };
-        data.comparison = data
-            .push_target()
-            .and_then(|(r, b)| repo.comparison_url(r, b));
-        repo.history(&mut data)?;
-        Ok(data)
+        Ok((status, recent_messages))
     }
-    fn history(&self, repo: &mut Repo) -> Result<()> {
-        let count = format!("-n{}", repo.scope.count + 1);
+    /// A changed ref set or mismatched boundary requires a fresh snapshot.
+    pub fn history_page(&self, query: HistoryQuery) -> Result<Option<HistoryPage>> {
+        let HistoryQuery {
+            scope,
+            head,
+            refs,
+            cursor,
+        } = query;
+        if cursor.is_none() {
+            return self.history(&scope, &head, &refs, None);
+        }
+        std::thread::scope(|threads| {
+            let status = threads.spawn(|| self.status());
+            let current_refs = threads.spawn(|| self.refs());
+            let page = self.history(&scope, &head, &refs, cursor);
+            if status.join().map_err(|_| "读取状态失败")??.head != head
+                || current_refs.join().map_err(|_| "读取引用失败")?? != refs
+            {
+                return Ok(None);
+            }
+            page
+        })
+    }
+    fn history(
+        &self,
+        scope: &Scope,
+        head: &Head,
+        refs: &[Reference],
+        cursor: Option<Cursor>,
+    ) -> Result<Option<HistoryPage>> {
+        let target = scope
+            .reference
+            .as_ref()
+            .and_then(|key| refs.iter().find(|r| r.key == *key));
+        let loaded = cursor.as_ref().map_or(0, |c| c.loaded);
+        let limit = scope.count.saturating_sub(loaded);
+        // Include the last displayed commit as a cheap check on topo order.
+        let count = format!("-n{}", limit + 1 + usize::from(cursor.is_some()));
+        let skip = format!("--skip={}", loaded.saturating_sub(1));
         let mut args = vec![
             "log",
             "--topo-order",
@@ -251,14 +369,17 @@ impl Git {
             "--format=%H%x00%P%x00%an%x00%ci%x00%s",
             &count,
         ];
-        if let Some(reference) = repo.target() {
+        if cursor.is_some() {
+            args.push(&skip);
+        }
+        if let Some(reference) = target {
             args.push(&reference.oid);
         } else {
             args.extend(["--branches", "--tags"]);
-            if repo.scope.remote {
+            if scope.remote {
                 args.push("--remotes");
             }
-            if !repo.current().oid.is_empty() {
+            if !head.oid.is_empty() {
                 args.push("HEAD");
             }
         }
@@ -266,17 +387,31 @@ impl Git {
         let bytes = self.read(&args)?;
         let output = String::from_utf8_lossy(&bytes);
         let mut fields = output.split_terminator('\0');
+        if let Some(cursor) = &cursor {
+            // The overlap contains the same five NUL-delimited fields as a
+            // normal record. Consume the complete record before parsing rows.
+            if fields.next() != Some(cursor.last.as_str()) || fields.nth(3).is_none() {
+                return Ok(None);
+            }
+        }
         let mut labels = HashMap::<&str, Vec<usize>>::new();
-        for (i, r) in repo.refs.iter().enumerate() {
-            if r.group != 2 || repo.scope.remote {
-                labels.entry(&r.oid).or_default().push(i);
+        for (i, r) in refs.iter().enumerate() {
+            if r.group != 2 || scope.remote {
+                // Keep the checked-out branch visible even in the one-badge compact view.
+                let row = labels.entry(&r.oid).or_default();
+                if r.is_current_branch(head) {
+                    row.insert(0, i);
+                } else {
+                    row.push(i);
+                }
             }
         }
         let mut log = Vec::new();
+        let mut more = false;
         let bad = "Git 历史输出不完整";
         while let Some(id) = fields.next() {
-            if log.len() == repo.scope.count {
-                repo.more = true;
+            if log.len() == limit {
+                more = true;
                 break;
             }
             let parents = fields
@@ -300,13 +435,17 @@ impl Git {
                 ..Default::default()
             });
         }
-        let head = if repo.target().is_none() {
-            &repo.current().oid
-        } else {
-            ""
-        };
-        graph::layout(&mut log, head);
-        repo.log = log;
-        Ok(())
+        let append = cursor.is_some();
+        let mut layout = cursor
+            .map(|c| c.layout)
+            .unwrap_or_else(|| graph::Layout::new(if target.is_none() { &head.oid } else { "" }));
+        layout.extend(&mut log);
+        Ok(Some(HistoryPage {
+            scope: scope.clone(),
+            log,
+            more,
+            layout,
+            append,
+        }))
     }
 }

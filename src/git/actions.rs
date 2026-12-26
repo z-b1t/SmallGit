@@ -87,6 +87,18 @@ impl Action {
         }
     }
 }
+fn matches_batch(current: &[File], files: &[File]) -> bool {
+    if files.is_empty() || files.iter().any(|f| f.code == 'U') {
+        return false;
+    }
+    if files.len() <= 4 {
+        return files.iter().all(|f| current.contains(f));
+    }
+    // Path alone cannot distinguish a rename or a concurrent status change.
+    let index: std::collections::HashSet<_> = current.iter().collect();
+    files.iter().all(|file| index.contains(file))
+}
+
 impl Git {
     pub fn execute(&self, expected: &Head, action: &Action) -> Result<()> {
         let now = self.status()?;
@@ -251,15 +263,20 @@ impl Git {
     }
     fn stage_many(&self, status: &Status, files: &[File], add: bool) -> Result<()> {
         let current = if add { &status.work } else { &status.staged };
-        if files.is_empty() || files.iter().any(|f| f.code == 'U' || !current.contains(f)) {
+        if !matches_batch(current, files) {
             return Err("文件状态已变化或存在冲突，请刷新后重试。".into());
         }
-        let mut paths = Vec::new();
+        let mut bytes = Vec::new();
         for file in files {
-            file.paths(&mut paths);
+            if file.code == 'R'
+                && let Some(old) = &file.old
+            {
+                bytes.extend_from_slice(old.as_bytes());
+                bytes.push(0);
+            }
+            bytes.extend_from_slice(file.path.as_bytes());
+            bytes.push(0);
         }
-        let mut bytes = paths.join("\0").into_bytes();
-        bytes.push(0);
         let mut args = if add {
             vec!["add", "-A"]
         } else if status.head.oid.is_empty() {

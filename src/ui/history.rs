@@ -57,7 +57,7 @@ fn graph(
         }
     });
 }
-fn reference(ui: &mut Ui<'_>, r: &git::Reference, compact: bool) {
+fn reference(ui: &mut Ui<'_>, r: &git::Reference, head: &git::Head, compact: bool) {
     let (icon, color) = match r.group {
         1 => (I::Tag, VIOLET),
         2 => (I::Cloud, BLUE),
@@ -74,14 +74,11 @@ fn reference(ui: &mut Ui<'_>, r: &git::Reference, compact: bool) {
         .text_color(color)
         .children(|ui| {
             ui.icon(icon).size(13);
-            if r.name.chars().count() > if compact { 10 } else { 20 } {
-                ui.text(&r.name)
-                    .text_size(12)
-                    .w(if compact { 72 } else { 145 })
-                    .truncate();
-            } else {
-                ui.text(&r.name).text_size(12);
-            }
+            let long = r.name.chars().count() > if compact { 10 } else { 20 };
+            ui.text(&r.name)
+                .text_size(12)
+                .when(r.is_current_branch(head), |t| t.font_bold())
+                .when(long, |t| t.w(if compact { 72 } else { 145 }).truncate());
         });
 }
 pub fn show(ui: &mut Ui<'_>, s: &mut State) {
@@ -95,14 +92,30 @@ pub fn show(ui: &mut Ui<'_>, s: &mut State) {
         .children(|ui| {
             ui.icon(I::GitBranch).size(16).text_color(BLUE);
             if let Some(r) = s.repo.target() {
-                if ui
-                    .button(&r.name)
-                    .icon_end(I::Close)
-                    .small()
-                    .outline()
+                let (close, chip) = ui
+                    .row()
                     .w(136)
-                    .clicked()
-                {
+                    .pl(8)
+                    .gap(4)
+                    .bg(WHITE)
+                    .border(1, LINE)
+                    .rounded(3)
+                    .hover(|style| style.bg(HOVER))
+                    .children_with_response(|ui| {
+                        ui.text(&r.name)
+                            .text_size(12)
+                            .when(r.is_current_branch(s.repo.current()), |t| t.font_bold())
+                            .w_fill()
+                            .truncate();
+                        ui.button("清除历史筛选")
+                            .icon(I::Close)
+                            .icon_only()
+                            .tooltip("显示所有分支")
+                            .small()
+                            .ghost()
+                            .clicked()
+                    });
+                if close || chip.clicked() {
                     s.scope_ref(None);
                 }
             } else {
@@ -145,17 +158,7 @@ pub fn show(ui: &mut Ui<'_>, s: &mut State) {
     rule(ui);
     let filtered = !s.filter.is_empty();
     let wip = usize::from(!filtered && s.repo.target().is_none());
-    let width = (s
-        .repo
-        .log
-        .iter()
-        .map(|c| c.graph.column)
-        .max()
-        .unwrap_or(0)
-        .min(VISIBLE - 1)
-        * 16
-        + 37)
-        .max(64) as f32;
+    let width = (s.max_column.min(VISIBLE - 1) * 16 + 37).max(64) as f32;
     let width = if filtered { 64. } else { width };
     ui.row()
         .w_fill()
@@ -202,7 +205,7 @@ pub fn show(ui: &mut Ui<'_>, s: &mut State) {
                 if let Some(c) = c {
                     let max = if compact { 1 } else { 2 };
                     for &i in c.labels.iter().take(max) {
-                        reference(ui, &s.repo.refs[i], compact);
+                        reference(ui, &s.repo.refs[i], s.repo.current(), compact);
                     }
                     if c.labels.len() > max {
                         ui.text(format_args!("+{}  ", c.labels.len() - max))

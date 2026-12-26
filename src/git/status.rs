@@ -1,6 +1,6 @@
 use super::{Git, Result};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct File {
     pub code: char,
     pub path: String,
@@ -12,6 +12,13 @@ impl File {
             format!("{old} → {}", self.path)
         } else {
             self.path.clone()
+        }
+    }
+    pub fn search_label(&self) -> String {
+        if self.old.is_none() {
+            self.path.to_lowercase()
+        } else {
+            self.label().to_lowercase()
         }
     }
     pub fn paths<'a>(&'a self, args: &mut Vec<&'a str>) {
@@ -140,9 +147,13 @@ impl Git {
             "-z",
         ])?)?;
         // Linked worktrees have their own MERGE_HEAD outside the checkout.
-        let path = self
-            .root
-            .join(self.text(&["rev-parse", "--git-path", "MERGE_HEAD"])?);
+        let dir = self.root.join(".git");
+        let path = if dir.is_dir() {
+            dir.join("MERGE_HEAD")
+        } else {
+            self.root
+                .join(self.text(&["rev-parse", "--git-path", "MERGE_HEAD"])?)
+        };
         status.head.merge = match std::fs::read_to_string(path) {
             Ok(oid) => Some(oid.trim().to_owned()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,

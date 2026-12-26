@@ -64,8 +64,7 @@ pub fn show(ui: &mut Ui<'_>, s: &mut State) {
     });
     composer::dialogs(ui, s);
     ui.dialog("branch").title("本地分支").children(|ui| {
-        ui.text(format_args!("当前位置  ·  {}", s.repo.current().label()))
-            .w_fill();
+        branch_line(ui, s.repo.current(), "当前位置  ·  ", "");
         if let Some(oid) = &s.forms.branch_base {
             ui.text(format_args!("从提交 {} 创建新分支并切换", git::short(oid)))
                 .text_color(BLUE);
@@ -147,12 +146,9 @@ pub fn show(ui: &mut Ui<'_>, s: &mut State) {
                 ui.text_input(&mut s.destination)
                     .w_fill()
                     .placeholder("远程分支名");
-                let src = s.repo.current().label();
                 let dst = format!("{}/{}", s.remote, s.destination);
                 if s.network == Network::Push {
-                    ui.text(format_args!("{src}   →   {dst}"))
-                        .font_semibold()
-                        .w_fill();
+                    branch_line(ui, s.repo.current(), "", format_args!("   →   {dst}"));
                     ui.text(if s.repo.status.upstream.is_empty() {
                         "首次推送会设置上游分支，不使用强制推送。"
                     } else {
@@ -161,9 +157,7 @@ pub fn show(ui: &mut Ui<'_>, s: &mut State) {
                     .w_fill()
                     .muted();
                 } else {
-                    ui.text(format_args!("{dst}   →   {src}"))
-                        .font_semibold()
-                        .w_fill();
+                    branch_line(ui, s.repo.current(), format_args!("{dst}   →   "), "");
                     if !s.repo.status.work.is_empty() || !s.repo.status.staged.is_empty() {
                         ui.text("请先处理本地更改，再执行仅快进拉取。")
                             .text_color(RED)
@@ -285,9 +279,7 @@ fn clone_repo(ui: &mut Ui<'_>, s: &mut State) {
 fn operations(ui: &mut Ui<'_>, s: &mut State) {
     ui.dialog("merge").title("合并分支").children(|ui| {
         let status = &s.repo.status;
-        ui.text(format_args!("合并到当前分支   {}", status.head.label()))
-            .font_semibold()
-            .w_fill();
+        branch_line(ui, &status.head, "合并到当前分支   ", "");
         let items: Vec<_> = s
             .repo
             .refs
@@ -318,13 +310,12 @@ fn operations(ui: &mut Ui<'_>, s: &mut State) {
             .iter()
             .find(|r| r.key == s.forms.merge && matches!(r.group, 0 | 2));
         if let Some(r) = source {
-            ui.text(format_args!(
-                "{}  ·  {}   →   {}",
-                r.name,
-                git::short(&r.oid),
-                status.head.label()
-            ))
-            .w_fill()
+            branch_line(
+                ui,
+                &status.head,
+                format_args!("{}  ·  {}   →   ", r.name, git::short(&r.oid)),
+                "",
+            )
             .text_color(BLUE);
         }
         ui.checkbox(&mut s.forms.ff_only, "仅允许快进合并");
@@ -354,11 +345,7 @@ fn operations(ui: &mut Ui<'_>, s: &mut State) {
         }
     });
     ui.dialog("abort").title("中止合并").children(|ui| {
-        ui.text(format_args!(
-            "将尝试把 {} 恢复到合并前。",
-            s.repo.current().label()
-        ))
-        .w_fill();
+        branch_line(ui, s.repo.current(), "将尝试把 ", " 恢复到合并前。");
         ui.text("已做的冲突处理和合并期间的修改可能会丢失，请先备份需要保留的内容。")
             .w_fill()
             .text_color(RED);
@@ -390,14 +377,16 @@ fn operations(ui: &mut Ui<'_>, s: &mut State) {
     ui.dialog("stash").title("贮藏更改").children(|ui| {
         let status = &s.repo.status;
         let count = status.work.iter().filter(|f| f.code == '?').count();
-        ui.text(format_args!(
-            "{}   ·   已暂存 {}   ·   未暂存 {}",
-            status.head.label(),
-            status.staged.len(),
-            status.work.len()
-        ))
-        .font_medium()
-        .w_fill();
+        branch_line(
+            ui,
+            &status.head,
+            "",
+            format_args!(
+                "   ·   已暂存 {}   ·   未暂存 {}",
+                status.staged.len(),
+                status.work.len()
+            ),
+        );
         ui.text_input(&mut s.forms.stash_message)
             .autofocus()
             .w_fill()
@@ -442,12 +431,7 @@ fn operations(ui: &mut Ui<'_>, s: &mut State) {
             ui.text(&r.name).w_fill().text_color(BLUE);
         }
         ui.checkbox(&mut s.forms.restore_index, "同时恢复原来的暂存状态");
-        ui.text(format_args!(
-            "应用到 {}，原贮藏将保留。",
-            s.repo.current().label()
-        ))
-        .muted()
-        .w_fill();
+        branch_line(ui, s.repo.current(), "应用到 ", "，原贮藏将保留。").muted();
         let dirty = !s.repo.status.can_apply_stash();
         if dirty {
             ui.text("请先提交或贮藏本地修改，再恢复贮藏。")

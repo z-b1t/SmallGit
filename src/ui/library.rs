@@ -1,10 +1,15 @@
 use super::*;
 use std::{
-    collections::HashSet,
+    collections::{HashSet, VecDeque},
     fs,
     path::Path,
-    sync::mpsc::{self, Receiver},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
+    time::{Duration, Instant},
 };
 
 pub const WIDTH: f32 = 354.;
@@ -21,6 +26,7 @@ pub fn same_path(a: &Path, b: &Path) -> bool {
 
 struct Summary {
     branch: String,
+    detached: bool,
     changes: usize,
     untracked: usize,
     ahead: usize,
@@ -37,6 +43,7 @@ impl Summary {
             .collect::<HashSet<_>>();
         Self {
             branch: status.head.label(),
+            detached: status.head.branch.is_empty(),
             changes: tracked.len(),
             untracked: status.work.iter().filter(|f| f.code == '?').count(),
             ahead: status.ahead,
@@ -51,6 +58,7 @@ struct Entry {
     search: String,
     status: Option<Summary>,
     unavailable: bool,
+    refreshed: Option<Instant>,
 }
 impl Entry {
     fn new(root: PathBuf) -> Self {
@@ -66,6 +74,7 @@ impl Entry {
             search,
             status: None,
             unavailable: false,
+            refreshed: None,
         }
     }
     // Keep the last directory names visible when two repositories share a long prefix.
@@ -106,6 +115,24 @@ fn normalize(text: &str) -> String {
     text.trim().replace('\\', "/").to_lowercase()
 }
 
+type ScanResult = (PathBuf, Option<Summary>);
+
+struct Scan {
+    started: Instant,
+    cancel: Arc<AtomicBool>,
+    pending: HashSet<PathBuf>,
+    order: VecDeque<PathBuf>,
+    running: usize,
+    send: mpsc::Sender<ScanResult>,
+    receive: mpsc::Receiver<ScanResult>,
+}
+
+impl Drop for Scan {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
 pub struct Library {
     file: Option<PathBuf>,
     entries: Vec<Entry>,
@@ -113,8 +140,10 @@ pub struct Library {
     pinned: bool,
     query: String,
     focus: bool,
-    scan: bool,
-    receiving: Option<Receiver<(PathBuf, Option<Summary>)>>,
+    scan: Option<Scan>,
+    sorted: Vec<usize>,
+    filter: Option<String>,
+    matches: Vec<usize>,
     save_error: bool,
 }
 
@@ -130,7 +159,22 @@ impl Default for Library {
     }
 }
 
+pub fn save_records(path: &Path, contents: &str) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+    fs::write(&temp, contents)?;
+    fs::rename(temp, path)
+}
+
 impl Library {
+    pub fn tabs_file(&self) -> Option<PathBuf> {
+        self.file
+            .as_ref()
+            .map(|file| file.with_file_name("tabs.txt"))
+    }
+
     pub fn load(file: Option<PathBuf>) -> Self {
         let mut seen = HashSet::new();
         let raw = file
@@ -157,8 +201,10 @@ impl Library {
             pinned: false,
             query: String::new(),
             focus: false,
-            scan: false,
-            receiving: None,
+            scan: None,
+            sorted: Vec::new(),
+            matches: Vec::new(),
+            filter: None,
             save_error: false,
         }
     }
@@ -177,15 +223,7 @@ impl Library {
             .map(|p| p.to_string_lossy())
             .collect::<Vec<_>>()
             .join("\n");
-        let result = (|| -> std::io::Result<()> {
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            let temp = path.with_extension(format!("{}.tmp", std::process::id()));
-            fs::write(&temp, records)?;
-            fs::rename(temp, path)
-        })();
-        self.save_error = result.is_err();
+        self.save_error = save_records(path, &records).is_err();
     }
     pub fn remember(&mut self, repo: &Repo) {
         let old = self
@@ -197,6 +235,7 @@ impl Library {
                 .map(|i| self.entries.remove(i))
                 .unwrap_or_else(|| Entry::new(repo.root.clone()));
             self.entries.insert(0, entry);
+            self.sorted.clear();
             self.save();
         }
         self.update(repo);
@@ -209,6 +248,7 @@ impl Library {
         {
             e.status = Some(Summary::from_status(&repo.status));
             e.unavailable = false;
+            e.refreshed = Some(Instant::now());
         }
     }
     pub fn toggle(&mut self) {
@@ -218,12 +258,12 @@ impl Library {
         }
         self.visible = true;
         self.focus = true;
-        self.scan = true;
+        self.start_scan(false);
         self.query.clear();
     }
     pub fn hide(&mut self) {
         self.visible = false;
-        self.receiving = None;
+        self.scan = None;
     }
     pub fn docked(&self, width: f32) -> bool {
         self.visible && self.pinned && width >= DOCK_MIN
@@ -247,45 +287,84 @@ impl Library {
             }
         });
     }
-    // Read local status sequentially off the UI thread. A slow repository must
-    // not delay a search or a click, and hidden panels stop accepting results.
-    fn summaries(&mut self, ui: &mut Ui<'_>, active: &Path) {
-        if self.scan {
-            self.scan = false;
-            let roots = self
-                .recent()
-                .filter(|p| !same_path(p, active))
-                .cloned()
-                .collect::<Vec<_>>();
-            let (send, receive) = mpsc::channel();
-            self.receiving = Some(receive);
+    fn start_scan(&mut self, force: bool) {
+        let order: VecDeque<_> = self
+            .entries
+            .iter()
+            .filter(|e| {
+                force
+                    || e.refreshed
+                        .is_none_or(|t| t.elapsed() >= Duration::from_secs(10))
+            })
+            .map(|e| e.root.clone())
+            .collect();
+        let (send, receive) = mpsc::channel();
+        self.scan = Some(Scan {
+            started: Instant::now(),
+            cancel: Arc::default(),
+            pending: order.iter().cloned().collect(),
+            order,
+            running: 0,
+            send,
+            receive,
+        });
+    }
+
+    fn collect_summaries(&mut self, active: &Path) {
+        let Some(scan) = &mut self.scan else { return };
+        for (path, summary) in scan.receive.try_iter() {
+            scan.running -= 1;
+            if !same_path(&path, active)
+                && let Some(e) = self.entries.iter_mut().find(|e| e.root == path)
+                && e.refreshed.is_none_or(|t| t < scan.started)
+            {
+                e.unavailable = summary.is_none();
+                e.status = summary;
+                e.refreshed = Some(Instant::now());
+            }
+        }
+    }
+
+    // Fill a bounded number of slots, giving rows currently on screen priority
+    // over the recent-project order as the user scrolls or types a search.
+    fn summaries(&mut self, ui: &mut Ui<'_>, active: &Path, visible: &[usize]) {
+        let Some(scan) = &mut self.scan else { return };
+        let mut priority = visible.iter().map(|&i| &self.entries[i].root);
+        while scan.running < 3 {
+            let path = if let Some(path) = priority.find(|p| scan.pending.remove(*p)) {
+                path.clone()
+            } else if let Some(path) = scan.order.pop_front() {
+                if !scan.pending.remove(&path) {
+                    continue;
+                }
+                path
+            } else {
+                break;
+            };
+            if same_path(&path, active) {
+                continue;
+            }
+            scan.running += 1;
+            let send = scan.send.clone();
+            let cancel = scan.cancel.clone();
             let wake = ui.waker();
             thread::spawn(move || {
-                for path in roots {
-                    let summary = if path.join(".git").exists() {
-                        Git::new(path.clone())
-                            .status()
-                            .ok()
-                            .map(|s| Summary::from_status(&s))
-                    } else {
-                        None
-                    };
-                    if send.send((path, summary)).is_err() {
-                        break;
-                    }
+                let git = Git {
+                    root: path.clone(),
+                    cancel,
+                };
+                let summary = if path.join(".git").exists() {
+                    git.status().ok().map(|s| Summary::from_status(&s))
+                } else {
+                    None
+                };
+                if send.send((path, summary)).is_ok() {
                     wake.wake();
                 }
             });
         }
-        if let Some(rx) = &self.receiving {
-            for (path, summary) in rx.try_iter() {
-                if !same_path(&path, active)
-                    && let Some(e) = self.entries.iter_mut().find(|e| e.root == path)
-                {
-                    e.unavailable = summary.is_none();
-                    e.status = summary;
-                }
-            }
+        if scan.running == 0 {
+            self.scan = None;
         }
     }
     pub fn show(
@@ -295,7 +374,8 @@ impl Library {
         other: &[State],
         docked: bool,
     ) -> Option<PathBuf> {
-        self.summaries(ui, &current.repo.root);
+        self.collect_summaries(&current.repo.root);
+        let mut visible = Vec::new();
         let mut open = None;
         let mut remove = None;
         let wide = ui.window_size().0 >= DOCK_MIN;
@@ -323,7 +403,7 @@ impl Library {
                         .ghost()
                         .clicked()
                     {
-                        self.scan = true;
+                        self.start_scan(true);
                         current.refresh();
                         ui.request_repaint();
                     }
@@ -366,14 +446,22 @@ impl Library {
                     self.focus = false;
                 }
                 let query = normalize(&self.query);
-                let mut matches = self
-                    .entries
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, e)| e.search.contains(&query))
-                    .map(|(i, _)| i)
-                    .collect::<Vec<_>>();
-                matches.sort_by_cached_key(|&i| self.entries[i].name.to_lowercase());
+                if self.sorted.len() != self.entries.len() {
+                    self.sorted = (0..self.entries.len()).collect();
+                    self.sorted
+                        .sort_by_cached_key(|&i| self.entries[i].name.to_lowercase());
+                    self.filter = None;
+                }
+                if self.filter.as_ref() != Some(&query) {
+                    self.matches = self
+                        .sorted
+                        .iter()
+                        .copied()
+                        .filter(|&i| self.entries[i].search.contains(&query))
+                        .collect();
+                    self.filter = Some(query.clone());
+                }
+                let matches = &self.matches;
                 if ui.key_pressed_on(&response, Key::Enter)
                     && let Some(&i) = matches.first()
                 {
@@ -400,6 +488,9 @@ impl Library {
                             .fill()
                             .show(|ui, row| {
                                 let i = matches[row];
+                                if self.scan.is_some() {
+                                    visible.push(i);
+                                }
                                 let entry = &self.entries[i];
                                 let active = same_path(&current.repo.root, &entry.root);
                                 let opened = active
@@ -454,8 +545,14 @@ impl Library {
                 }
             });
         });
+        self.summaries(ui, &current.repo.root, &visible);
         if let Some(i) = remove {
-            self.entries.remove(i);
+            let removed = self.entries.remove(i);
+            if let Some(scan) = &mut self.scan {
+                scan.pending.remove(&removed.root);
+            }
+            self.sorted.clear();
+            self.filter = None;
             self.save();
         }
         if open.is_some() && !docked {
@@ -515,11 +612,10 @@ fn repository(ui: &mut Ui<'_>, entry: &Entry, active: bool, opened: bool) {
                     .text_color(BLUE)
                     .children(|ui| {
                         ui.icon(I::GitBranch).size(12);
-                        if info.branch.chars().count() > 13 {
-                            ui.text(&info.branch).text_size(11).w(88).truncate();
-                        } else {
-                            ui.text(&info.branch).text_size(11);
-                        }
+                        ui.text(&info.branch)
+                            .text_size(11)
+                            .when(active && !info.detached, |t| t.font_bold())
+                            .when(info.branch.chars().count() > 13, |t| t.w(88).truncate());
                     });
             } else if entry.unavailable {
                 ui.text("暂不可用").text_size(11).text_color(RED);

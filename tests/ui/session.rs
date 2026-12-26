@@ -1,0 +1,397 @@
+use super::*;
+use std::path::Path;
+
+fn new_window(dir: &Path, open: Option<PathBuf>) -> WindowTest {
+    let library = library::Library::load(Some(dir.join("recent.txt")));
+    WindowTest {
+        app: Desktop::with_library(open, library),
+        ctx: Context::new(theme()),
+        screen: Offscreen::new(1400., 860. + TITLE_HEIGHT as f32, 1.).unwrap(),
+    }
+}
+
+fn launch(dir: &Path, open: Option<PathBuf>) -> WindowTest {
+    let mut w = new_window(dir, open);
+    w.wait();
+    w
+}
+
+fn exit(mut w: WindowTest) {
+    assert!(w.app.close_requested(cpui::Window::MAIN));
+}
+
+fn titles(w: &WindowTest) -> Vec<String> {
+    let top = TITLE_HEIGHT as f64 + 32.;
+    w.ctx
+        .accessibility()
+        .nodes
+        .iter()
+        .filter(|(_, n)| {
+            n.role() == Role::Label && n.bounds().is_some_and(|r| r.y0 >= top && r.y1 <= top + 30.)
+        })
+        .filter_map(|(_, n)| n.value().map(str::to_owned))
+        .collect()
+}
+
+#[test]
+fn restarting_preserves_order_selection_and_explicit_closures() {
+    let (tmp, git) = fixture();
+    let dir = tmp.0.join("配置");
+    let mut w = launch(&dir, Some(git.root.clone()));
+    for name in ["项目 二", "第三个"] {
+        let path = tmp.0.join(name);
+        git.read(&["init", "-q", "-b", "dev", path.to_str().unwrap()])
+            .unwrap();
+        w.app.state.open_path(path);
+        w.wait();
+    }
+    w.click_control(Role::Label, "项目 二");
+    w.app.state.draft = "本次会话的草稿".into();
+    assert_eq!(titles(&w), ["TapTap", "项目 二", "第三个"]);
+    exit(w);
+
+    let mut w = launch(&dir, None);
+    assert_eq!(titles(&w), ["TapTap", "项目 二", "第三个"]);
+    assert_eq!(w.app.state.repo.name(), "项目 二");
+    assert_eq!(w.app.state.repo.current().branch, "dev");
+    assert!(w.app.state.draft.is_empty());
+    w.screenshot("restored-tabs");
+    w.click_control(Role::Label, "TapTap");
+    assert_eq!(w.app.state.repo.current().branch, "main");
+    w.ctx.input.shortcuts.push(Shortcut::command('w'));
+    w.wait();
+    exit(w);
+
+    let mut w = launch(&dir, None);
+    assert_eq!(titles(&w), ["项目 二", "第三个"]);
+    assert_eq!(w.app.tabs.library.recent().count(), 3);
+    for _ in 0..2 {
+        w.ctx.input.shortcuts.push(Shortcut::command('w'));
+        w.wait();
+    }
+    assert!(!w.app.state.ready());
+    exit(w);
+    let w = launch(&dir, None);
+    assert!(!w.app.state.ready());
+    assert_eq!(w.app.tabs.library.recent().count(), 3);
+}
+
+#[test]
+fn session_skips_unavailable_paths_and_honors_startup_directory() {
+    let (tmp, git) = fixture();
+    let other = tmp.0.join("other");
+    git.read(&["init", "-q", "-b", "dev", other.to_str().unwrap()])
+        .unwrap();
+    let child = other.join("src");
+    fs::create_dir(&child).unwrap();
+    let broken = tmp.0.join("broken");
+    fs::create_dir_all(broken.join(".git")).unwrap();
+    let file = tmp.0.join("tabs.txt");
+    let records = format!(
+        "0\n{}\n{}\n{}\n{}\n{}\n",
+        broken.display(),
+        tmp.0.join("missing").display(),
+        git.root.display(),
+        git.root.display(),
+        other.display()
+    );
+    fs::write(&file, &records).unwrap();
+    let mut early =
+        Desktop::with_library(None, library::Library::load(Some(tmp.0.join("recent.txt"))));
+    assert!(early.close_requested(cpui::Window::MAIN));
+    assert_eq!(fs::read_to_string(&file).unwrap(), records);
+
+    let w = launch(&tmp.0, None);
+    assert_eq!(titles(&w), ["TapTap", "other"]);
+    assert_eq!(w.app.state.repo.name(), "TapTap");
+    exit(w);
+    let w = launch(&tmp.0, Some(child));
+    assert_eq!(titles(&w), ["TapTap", "other"]);
+    assert_eq!(w.app.state.repo.current().branch, "dev");
+    exit(w);
+    let w = launch(&tmp.0, None);
+    assert_eq!(w.app.state.repo.name(), "other");
+}
+
+#[test]
+fn reopening_a_suspended_tab_restores_the_filtered_commit_and_file() {
+    let (tmp, git) = fixture();
+    fs::create_dir(git.root.join("src")).unwrap();
+    for name in ["a", "b"] {
+        fs::write(git.root.join(name), name).unwrap();
+    }
+    git.read(&["add", "."]).unwrap();
+    git.read(&["commit", "-qm", "sample"]).unwrap();
+    let mut w = launch(&tmp.0, Some(git.root.clone()));
+    w.app.state.scope_ref(Some("refs/heads/main".into()));
+    w.wait();
+    w.app.state.query = "sample".into();
+    w.app.state.reindex();
+    w.app.state.draft = "保存草稿".into();
+    let src = w.app.state.history_source().unwrap();
+    w.app.state.choose(src, 1);
+    w.wait();
+    let scope = w.app.state.repo.scope.clone();
+    // Exceed the warm-tab limit, forcing selection recovery by commit and path.
+    let large = format!("@@ -0,0 +1,5000 @@\n{}", "+large\n".repeat(5000));
+    w.app.state.patch = Patch::parse(large.as_bytes());
+    let other = tmp.0.join("other");
+    git.read(&["init", "-q", "-b", "dev", other.to_str().unwrap()])
+        .unwrap();
+    w.app.state.open_path(other);
+    w.wait();
+    w.app.state.open_path(git.root.join("src"));
+    w.wait();
+    assert_eq!(titles(&w), ["TapTap", "other"]);
+    assert_eq!(w.app.state.repo.scope, scope);
+    assert_eq!(w.app.state.query, "sample");
+    assert_eq!(w.app.state.draft, "保存草稿");
+    assert_eq!(w.app.state.commit, Some(0));
+    assert_eq!(w.app.state.selected_file().unwrap().path, "b");
+    assert_eq!(w.app.state.patch.adds, 1);
+}
+
+#[test]
+fn clearing_a_preview_in_a_clean_repo_ignores_late_results() {
+    let (tmp, git) = fixture();
+    fs::write(git.root.join("file"), "content").unwrap();
+    git.read(&["add", "."]).unwrap();
+    git.read(&["commit", "-qm", "initial"]).unwrap();
+    let mut w = launch(&tmp.0, Some(git.root.clone()));
+    w.app.state.select(Some(0));
+    w.frame();
+    w.app.state.select(None);
+    w.wait();
+    w.settle();
+    assert!(w.app.state.commit.is_none() && w.app.state.selected.is_none());
+    assert!(w.app.state.files.is_empty() && w.app.state.patch.lines.is_empty());
+    assert!(w.app.state.error.is_empty());
+}
+
+fn begin_switch(w: &mut WindowTest, name: &str) {
+    let rect = w.control_rect(Role::Label, name, 0);
+    w.ctx.input.pointer = Some((
+        (rect.x0 + rect.x1) as f32 / 2.,
+        (rect.y0 + rect.y1) as f32 / 2.,
+    ));
+    w.ctx.input.pressed = true;
+    w.frame();
+    w.ctx.input.released = true;
+    w.frame();
+    // The click is handled after layout. Inspect the very next painted frame.
+    w.frame();
+}
+
+fn has_label(w: &WindowTest, text: &str) -> bool {
+    w.ctx
+        .accessibility()
+        .nodes
+        .iter()
+        .any(|(_, n)| n.role() == Role::Label && n.value() == Some(text))
+}
+
+#[test]
+fn switching_tabs_keeps_the_workspace_and_diff_visible() {
+    let (tmp, g) = fixture();
+    fs::write(g.root.join("one.txt"), "first\n").unwrap();
+    g.read(&["add", "."]).unwrap();
+    g.read(&["commit", "-qm", "first-commit"]).unwrap();
+    fs::write(g.root.join("one.txt"), "changed\n").unwrap();
+    let other = tmp.0.join("other");
+    g.read(&["init", "-q", "-b", "dev", other.to_str().unwrap()])
+        .unwrap();
+    fs::write(other.join("two.txt"), "second\n").unwrap();
+    let mut w = launch(&tmp.0, Some(g.root.clone()));
+    w.app.state.open_path(other);
+    w.wait();
+    fs::write(g.root.join("one.txt"), "new\ncontent\n").unwrap();
+    let mut blank = 0;
+    let mut missing_diff = 0;
+    let mut slow_first = 0;
+    for round in 0..6 {
+        let (name, file) = if round % 2 == 0 {
+            ("TapTap", "one.txt")
+        } else {
+            ("other", "two.txt")
+        };
+        let start = Instant::now();
+        begin_switch(&mut w, name);
+        let mut frames = 0;
+        let mut first = None;
+        loop {
+            frames += 1;
+            if !has_label(&w, "工作区") {
+                blank += 1;
+            }
+            if w.app.state.patch.lines.is_empty() {
+                missing_diff += 1;
+            }
+            if has_label(&w, file) && first.is_none() {
+                first = Some(start.elapsed());
+                if frames != 1 {
+                    slow_first += 1;
+                }
+            }
+            if round == 0 && frames == 1 {
+                w.screenshot("tab-switch-first-frame");
+            }
+            if !w.app.state.busy() {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(15));
+            std::thread::sleep(Duration::from_millis(8));
+            w.frame();
+        }
+        println!(
+            "SWITCH {round} frames={frames} first_ms={:.2} ready_ms={:.2}",
+            first.unwrap().as_secs_f64() * 1000.,
+            start.elapsed().as_secs_f64() * 1000.
+        );
+        assert_eq!(w.app.state.repo.name(), name);
+        assert_eq!(w.app.state.patch.adds, if round % 2 == 0 { 2 } else { 1 });
+        assert!(w.app.state.error.is_empty());
+    }
+    println!("SWITCH_RESULT blank={blank} missing_diff={missing_diff} delayed={slow_first}");
+    assert_eq!((blank, missing_diff, slow_first), (0, 0, 0));
+}
+
+#[test]
+fn first_switch_after_restart_and_rapid_clicks_never_blank_the_workspace() {
+    let (tmp, g) = fixture();
+    let mut w = launch(&tmp.0, Some(g.root.clone()));
+    for name in ["second", "third"] {
+        let root = tmp.0.join(name);
+        g.read(&["init", "-q", "-b", name, root.to_str().unwrap()])
+            .unwrap();
+        w.app.state.open_path(root);
+        w.wait();
+    }
+    exit(w);
+    let mut w = launch(&tmp.0, None);
+    assert_eq!(w.app.state.repo.name(), "third");
+    begin_switch(&mut w, "second");
+    assert!(has_label(&w, "工作区"));
+    assert!(has_label(&w, "工作区干净"));
+    w.screenshot("tab-switch-restored");
+    begin_switch(&mut w, "TapTap");
+    assert!(has_label(&w, "工作区"));
+    w.wait();
+    assert_eq!(w.app.state.repo.name(), "TapTap");
+    assert_eq!(w.app.state.repo.current().branch, "main");
+    begin_switch(&mut w, "third");
+    assert_eq!(w.app.state.repo.name(), "third");
+    begin_switch(&mut w, "TapTap");
+    assert_eq!(w.app.state.repo.name(), "TapTap");
+    w.wait();
+    w.settle();
+    assert_eq!(w.app.state.repo.name(), "TapTap");
+    assert_eq!(titles(&w), ["TapTap", "second", "third"]);
+    w.ctx.input.shortcuts.push(Shortcut::command('w'));
+    w.frame();
+    w.app.tabs.save(&w.app.state).unwrap();
+    let saved = fs::read_to_string(tmp.0.join("tabs.txt")).unwrap();
+    assert_eq!(saved.lines().count(), 3);
+    assert!(!saved.contains("TapTap"));
+    w.frame();
+    assert!(has_label(&w, "工作区"));
+    w.wait();
+    assert_eq!(titles(&w), ["second", "third"]);
+    assert_eq!(w.app.state.repo.name(), "second");
+}
+
+fn saved_tabs(dir: &Path, g: &Git, names: &[&str]) {
+    let mut records = format!("0\n{}\n", g.root.display());
+    for name in names {
+        let path = dir.join(name);
+        g.read(&["init", "-q", "-b", "main", path.to_str().unwrap()])
+            .unwrap();
+        fs::write(path.join(format!("{name}.txt")), "first\n").unwrap();
+        records.push_str(&format!("{}\n", path.display()));
+    }
+    fs::write(dir.join("tabs.txt"), records).unwrap();
+}
+
+fn finish_preloading(w: &mut WindowTest) {
+    let start = Instant::now();
+    while w.app.tabs.preload_status().0 {
+        assert!(start.elapsed() < Duration::from_secs(20));
+        assert!(!w.app.state.busy());
+        assert!(w.app.state.error.is_empty());
+        std::thread::sleep(Duration::from_millis(8));
+        w.frame();
+    }
+}
+
+#[test]
+fn startup_warms_first_visits_without_blocking_or_displacing_other_tabs() {
+    let (tmp, g) = fixture();
+    let names = ["one", "two", "three", "four", "five"];
+    saved_tabs(&tmp.0, &g, &names);
+    let mut w = new_window(&tmp.0, None);
+    let start = Instant::now();
+    loop {
+        w.frame();
+        assert_eq!(w.app.tabs.preload_status().1, None);
+        if !w.app.state.busy() {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(20));
+        std::thread::sleep(Duration::from_millis(8));
+    }
+    assert!(has_label(&w, "工作区"));
+    assert!(w.app.tabs.preload_status().0);
+    w.app.state.draft = "正在编辑".into();
+    finish_preloading(&mut w);
+    assert_eq!(w.app.state.repo.name(), "TapTap");
+    assert_eq!(w.app.state.draft, "正在编辑");
+    assert_eq!(w.app.tabs.library.recent().count(), 1);
+    assert_eq!(
+        titles(&w),
+        ["TapTap", "one", "two", "three", "four", "five"]
+    );
+
+    // The cached diff should appear immediately and then pick up external edits.
+    fs::write(tmp.0.join("one/one.txt"), "line1\nline2\n").unwrap();
+    for name in names {
+        begin_switch(&mut w, name);
+        assert_eq!(w.app.state.repo.name(), name);
+        assert!(has_label(&w, &format!("{name}.txt")));
+        assert_eq!(w.app.state.patch.adds, 1);
+        w.wait();
+        assert_eq!(w.app.state.patch.adds, if name == "one" { 2 } else { 1 });
+    }
+}
+
+#[test]
+fn activating_a_loading_tab_takes_over_the_worker_and_skips_failed_preloads() {
+    let (tmp, g) = fixture();
+    saved_tabs(&tmp.0, &g, &["near", "broken", "far"]);
+    fs::write(tmp.0.join("broken/.git/HEAD"), "invalid").unwrap();
+    let mut w = launch(&tmp.0, None);
+    let start = Instant::now();
+    while w.app.tabs.preload_status().1.is_none() {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(8));
+        w.frame();
+    }
+    assert_eq!(
+        w.app.tabs.preload_status().1,
+        Some(tmp.0.join("near").as_path())
+    );
+    begin_switch(&mut w, "near");
+    assert!(has_label(&w, "工作区"));
+    assert_ne!(
+        w.app.tabs.preload_status().1,
+        Some(tmp.0.join("near").as_path())
+    );
+    w.wait();
+    assert_eq!(w.app.state.repo.name(), "near");
+    assert_eq!(w.app.state.patch.adds, 1);
+    finish_preloading(&mut w);
+    assert_eq!(w.app.state.repo.name(), "near");
+    assert!(w.app.state.error.is_empty());
+    begin_switch(&mut w, "far");
+    assert!(has_label(&w, "far.txt"));
+    assert_eq!(w.app.state.patch.adds, 1);
+    w.wait();
+}

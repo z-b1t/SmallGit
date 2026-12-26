@@ -1,5 +1,104 @@
 use super::*;
 use cpui::Align;
+use std::sync::Arc;
+
+#[derive(Default)]
+pub struct FileIndex {
+    order: Vec<usize>,
+    by_path: bool,
+    labels: Vec<String>,
+    query: String,
+    view: Arc<FileView>,
+}
+
+#[derive(Default)]
+pub struct FileView {
+    pub rows: Vec<usize>,
+    pub included: Vec<bool>,
+    conflicts: Vec<usize>,
+}
+
+impl FileIndex {
+    fn sort(order: &mut Vec<usize>, files: &[File], by_path: bool) {
+        order.clear();
+        order.extend(0..files.len());
+        if by_path {
+            order.sort_by(|&a, &b| files[a].path.cmp(&files[b].path));
+        } else {
+            order.sort_by_key(|&i| match files[i].code {
+                'U' => 0,
+                'M' => 1,
+                'A' => 2,
+                'D' => 3,
+                '?' => 5,
+                _ => 4,
+            });
+        }
+    }
+    fn view(&mut self, files: &[File], search: &str, by_path: bool) -> Arc<FileView> {
+        if self.order.len() != files.len() {
+            *self = Self::default();
+        }
+        let query = search.trim().to_lowercase();
+        let sort = self.order.len() != files.len() || self.by_path != by_path;
+        if !sort && self.query == query {
+            return self.view.clone();
+        }
+        let build_labels = !query.is_empty() && self.labels.is_empty();
+        if build_labels && files.len() >= 16_384 {
+            // On a large first search, prepare disjoint slices of the label
+            // cache concurrently with sorting, in the original file order.
+            self.labels.resize_with(files.len(), String::new);
+            std::thread::scope(|threads| {
+                let chunk = files.len().div_ceil(2);
+                for (files, labels) in files.chunks(chunk).zip(self.labels.chunks_mut(chunk)) {
+                    threads.spawn(move || {
+                        for (file, label) in files.iter().zip(labels) {
+                            *label = file.search_label();
+                        }
+                    });
+                }
+                if sort {
+                    Self::sort(&mut self.order, files, by_path);
+                }
+            });
+        } else {
+            if sort {
+                Self::sort(&mut self.order, files, by_path);
+            }
+            if build_labels {
+                self.labels = files.iter().map(File::search_label).collect();
+            }
+        }
+        self.by_path = by_path;
+        let mut view = FileView {
+            included: vec![false; files.len()],
+            ..Default::default()
+        };
+        for &i in &self.order {
+            if query.is_empty() || self.labels[i].contains(&query) {
+                view.included[i] = true;
+                view.rows.push(i);
+                if files[i].code == 'U' {
+                    view.conflicts.push(i);
+                }
+            }
+        }
+        self.query = query;
+        self.view = Arc::new(view);
+        self.view.clone()
+    }
+}
+impl State {
+    pub fn file_view(&mut self, source: &Source) -> Arc<FileView> {
+        let (cache, files) = match source {
+            Source::Work => (&mut self.indices[0], &self.repo.status.work),
+            Source::Index => (&mut self.indices[1], &self.repo.status.staged),
+            Source::History { .. } => unreachable!(),
+        };
+        cache.view(files, &self.editor.search, self.editor.by_path)
+    }
+}
 
 fn status_style(code: char) -> Color {
     match code {
@@ -32,7 +131,28 @@ fn badge(ui: &mut Ui<'_>, code: char) {
             }
         });
 }
-fn batch(ui: &mut Ui<'_>, s: &mut State, src: &Source, visible: &[usize], chosen: Option<usize>) {
+
+fn stage_button(ui: &mut Ui<'_>, file: &File, add: bool, label: &str) -> bool {
+    let mut theme = ui.theme();
+    theme.control_height_sm = 16.;
+    theme.font_size_sm = 13.;
+    theme.radius = 3.;
+    theme.foreground = Color::hex(0x666666);
+    theme.muted = WHITE;
+    ui.row().bg(Color::hex(0xeeeeee)).rounded(3).children(|ui| {
+        ui.with_theme(theme, |ui| {
+            ui.button(format_args!("{label} {}", file.path))
+                .icon(if add { I::Plus } else { I::Minus })
+                .icon_only()
+                .tooltip(label)
+                .small()
+                .ghost()
+                .clicked()
+        })
+    })
+}
+
+fn batch(ui: &mut Ui<'_>, s: &mut State, src: &Source, view: &FileView, chosen: Option<usize>) {
     let add = *src == Source::Work;
     let labels = if add {
         ["暂存所有", "暂存所选"]
@@ -43,11 +163,12 @@ fn batch(ui: &mut Ui<'_>, s: &mut State, src: &Source, visible: &[usize], chosen
         let selected = |n: &usize| {
             i == 0 || chosen == Some(*n) || (chosen.is_some() && s.editor.marked.contains(n))
         };
-        let enabled = visible.iter().any(selected)
-            && !visible
-                .iter()
-                .filter(|n| selected(n))
-                .any(|&n| s.list(src)[n].code == 'U');
+        let enabled = if i == 0 {
+            !view.rows.is_empty() && view.conflicts.is_empty()
+        } else {
+            chosen.is_some_and(|n| view.included.get(n) == Some(&true))
+                && !view.conflicts.iter().any(selected)
+        };
         if ui
             .button(label)
             .small()
@@ -55,7 +176,8 @@ fn batch(ui: &mut Ui<'_>, s: &mut State, src: &Source, visible: &[usize], chosen
             .disabled(!enabled)
             .clicked()
         {
-            let files = visible
+            let files = view
+                .rows
                 .iter()
                 .filter(|n| selected(n))
                 .map(|&n| s.list(src)[n].clone())
@@ -66,74 +188,40 @@ fn batch(ui: &mut Ui<'_>, s: &mut State, src: &Source, visible: &[usize], chosen
 }
 fn section(ui: &mut Ui<'_>, s: &mut State, source: Source) {
     let count = s.list(&source).len();
-    let full = s.files_only;
+    let editable = !matches!(source, Source::History { .. });
     let chosen = s
         .selected
         .as_ref()
         .and_then(|(src, i)| (*src == source).then_some(*i));
-    let mut visible = Vec::new();
-    if full {
-        let q = s.editor.search.trim().to_lowercase();
-        let files = s.list(&source);
-        visible = (0..count)
-            .filter(|&i| q.is_empty() || files[i].label().to_lowercase().contains(&q))
-            .collect();
-        if s.editor.by_path {
-            visible.sort_by(|&a, &b| files[a].path.cmp(&files[b].path));
-        } else {
-            visible.sort_by_key(|&i| match files[i].code {
-                'U' => 0,
-                'M' => 1,
-                'A' => 2,
-                'D' => 3,
-                '?' => 5,
-                _ => 4,
-            });
-        }
-    }
-    let rows = if full { visible.len() } else { count };
-    let historical = matches!(source, Source::History { .. });
+    let view = editable.then(|| s.file_view(&source));
+    let visible = view.as_ref().map_or(&[][..], |v| v.rows.as_slice());
+    let rows = if editable { visible.len() } else { count };
     let add = source == Source::Work;
-    let (title, action) = match source {
-        Source::Index => ("已暂存文件", "全部取消暂存"),
-        Source::Work => ("未暂存文件", "全部暂存"),
-        Source::History { .. } => ("更改的文件", ""),
+    let title = match source {
+        Source::Index => "已暂存文件",
+        Source::Work => "未暂存文件",
+        Source::History { .. } => "更改的文件",
     };
     ui.row()
         .w_fill()
-        .h(if full { 28 } else { 30 })
-        .px(if full { 5 } else { 11 })
+        .h(if editable { 28 } else { 30 })
+        .px(if editable { 5 } else { 11 })
         .gap(7)
-        .bg(if full { composer::BAR } else { PANEL })
+        .bg(if editable { composer::BAR } else { PANEL })
         .children(|ui| {
-            if full {
+            if editable {
                 ui.text(format_args!("{title}  （{rows} 文件）"))
                     .text_size(12)
                     .font_bold()
                     .w_fill()
                     .truncate();
-                batch(ui, s, &source, &visible, chosen);
+                batch(ui, s, &source, view.as_ref().unwrap(), chosen);
                 return;
             }
             ui.text(format_args!("{title}  ({count})")).font_semibold();
-            ui.spacer();
-            if !historical && count > 0 && s.repo.status.conflicts == 0 {
-                let (_, a) = ui
-                    .row()
-                    .px(4)
-                    .py(2)
-                    .rounded(3)
-                    .hover(|r| r.bg(HOVER))
-                    .children_with_response(|ui| {
-                        ui.text(action).text_color(BLUE).text_size(12);
-                    });
-                if a.clicked() {
-                    s.request(Job::Write(Action::Stage { file: None, add }));
-                }
-            }
         });
     rule(ui);
-    if rows == 0 && full {
+    if rows == 0 && editable {
         if count == 0 {
             ui.column().fill().bg(WHITE).children(|_| {});
         } else {
@@ -144,14 +232,10 @@ fn section(ui: &mut Ui<'_>, s: &mut State, source: Source) {
     if rows == 0 {
         center(
             ui,
-            if historical && s.busy() {
+            if s.busy() && s.tab_target().is_none() {
                 "正在读取…"
-            } else if historical {
-                "该提交未更改文件"
-            } else if add {
-                "没有未暂存的文件"
             } else {
-                "没有已暂存的文件"
+                "该提交未更改文件"
             },
         );
         return;
@@ -160,19 +244,19 @@ fn section(ui: &mut Ui<'_>, s: &mut State, source: Source) {
     let mut stage = None;
     let mut discard = None;
     ui.list(rows)
-        .row_height(if full { 24 } else { 26 })
+        .row_height(if editable { 24 } else { 26 })
         .fill()
         .show(|ui, row| {
-            let i = if full { visible[row] } else { row };
+            let i = if editable { visible[row] } else { row };
             let f = &s.list(&source)[i];
             let selected =
-                chosen == Some(i) || full && chosen.is_some() && s.editor.marked.contains(&i);
+                chosen == Some(i) || editable && chosen.is_some() && s.editor.marked.contains(&i);
             ui.row()
                 .fill()
                 .pl(10)
                 .pr(6)
                 .gap(4)
-                .bg(if full && selected {
+                .bg(if editable && selected {
                     Color::hex(0xeeeeee)
                 } else if selected {
                     Color::hex(0xe0edff)
@@ -182,7 +266,7 @@ fn section(ui: &mut Ui<'_>, s: &mut State, source: Source) {
                 .when(!selected, |r| r.hover(|t| t.bg(HOVER)))
                 .children(|ui| {
                     let (_, r) = ui.row().fill().gap(8).children_with_response(|ui| {
-                        if full {
+                        if editable {
                             badge(ui, f.code);
                             let name = if s.editor.short_paths {
                                 f.path.rsplit('/').next().unwrap_or(&f.path).to_owned()
@@ -209,20 +293,20 @@ fn section(ui: &mut Ui<'_>, s: &mut State, source: Source) {
                     if r.clicked() {
                         clicked = Some(i);
                     }
+                    let action = if f.code == 'U' {
+                        "标记冲突已解决…"
+                    } else if add {
+                        "暂存文件"
+                    } else {
+                        "取消暂存"
+                    };
                     ui.context_menu(&r).children(|ui| {
                         if ui.menu_item("查看差异").icon(I::FileCode).clicked() {
                             clicked = Some(i);
                         }
-                        if !historical {
-                            let label = if f.code == 'U' {
-                                "标记冲突已解决…"
-                            } else if add {
-                                "暂存文件"
-                            } else {
-                                "取消暂存"
-                            };
+                        if editable {
                             if ui
-                                .menu_item(label)
+                                .menu_item(action)
                                 .icon(if add { I::Plus } else { I::Minus })
                                 .clicked()
                             {
@@ -247,22 +331,8 @@ fn section(ui: &mut Ui<'_>, s: &mut State, source: Source) {
                             ui.copy_text(s.repo.root.join(&f.path).display());
                         }
                     });
-                    if !historical {
-                        let (_, button) = ui
-                            .row()
-                            .size(if full { 16 } else { 22 }, if full { 16 } else { 22 })
-                            .when(full, |r| r.bg(Color::hex(0xeeeeee)))
-                            .center()
-                            .rounded(3)
-                            .hover(|r| r.bg(WHITE))
-                            .children_with_response(|ui| {
-                                ui.icon(if add { I::Plus } else { I::Minus })
-                                    .size(15)
-                                    .text_color(if full { Color::hex(0x666666) } else { BLUE });
-                            });
-                        if button.clicked() {
-                            stage = Some(i);
-                        }
+                    if editable && stage_button(ui, f, add, action) {
+                        stage = Some(i);
                     }
                 });
         });
@@ -279,7 +349,7 @@ fn section(ui: &mut Ui<'_>, s: &mut State, source: Source) {
             s.request(Job::Write(Action::Stage { file: Some(f), add }));
         }
     } else if let Some(i) = clicked {
-        if full
+        if editable
             && let Some(prior) = chosen
             && (ui.input().command || ui.input().shift)
         {
@@ -308,55 +378,46 @@ fn section(ui: &mut Ui<'_>, s: &mut State, source: Source) {
     }
 }
 
-fn files(ui: &mut Ui<'_>, s: &mut State, height: &mut f32) {
-    if let Some(i) = s.commit {
-        let c = &s.repo.log[i];
-        ui.row()
-            .w_fill()
-            .h(30)
-            .px(10)
-            .gap(7)
-            .bg(PANEL)
-            .children(|ui| {
-                if ui
-                    .button(git::short(&c.oid))
-                    .icon(I::Copy)
-                    .small()
-                    .ghost()
-                    .clicked()
-                {
-                    ui.copy_text(&c.oid);
-                    ui.toast("已复制提交 ID");
-                }
-                ui.text(&c.author).w_fill().truncate();
-                ui.text(&c.date).text_size(12).muted();
-            });
-        rule(ui);
-        ui.column().w_fill().px(12).py(9).gap(4).children(|ui| {
-            ui.text(&c.subject)
-                .w_fill()
-                .truncate()
-                .font_semibold()
-                .selectable();
-            if c.parents.len() > 1 {
-                ui.text(format_args!(
-                    "对比第一父提交  {}",
-                    git::short(&c.parents[0])
-                ))
-                .text_size(12)
-                .muted();
+fn commit_files(ui: &mut Ui<'_>, s: &mut State, i: usize) {
+    let c = &s.repo.log[i];
+    ui.row()
+        .w_fill()
+        .h(30)
+        .px(10)
+        .gap(7)
+        .bg(PANEL)
+        .children(|ui| {
+            if ui
+                .button(git::short(&c.oid))
+                .icon(I::Copy)
+                .small()
+                .ghost()
+                .clicked()
+            {
+                ui.copy_text(&c.oid);
+                ui.toast("已复制提交 ID");
             }
+            ui.text(&c.author).w_fill().truncate();
+            ui.text(&c.date).text_size(12).muted();
         });
-        if let Some(src) = s.history_source() {
-            section(ui, s, src);
+    rule(ui);
+    ui.column().w_fill().px(12).py(9).gap(4).children(|ui| {
+        ui.text(&c.subject)
+            .w_fill()
+            .truncate()
+            .font_semibold()
+            .selectable();
+        if c.parents.len() > 1 {
+            ui.text(format_args!(
+                "对比第一父提交  {}",
+                git::short(&c.parents[0])
+            ))
+            .text_size(12)
+            .muted();
         }
-    } else {
-        ui.resizable(height)
-            .vertical()
-            .min(67)
-            .min_rest(93)
-            .first(|ui| section(ui, s, Source::Index))
-            .second(|ui| section(ui, s, Source::Work));
+    });
+    if let Some(src) = s.history_source() {
+        section(ui, s, src);
     }
 }
 // Both the file-status page and the history workspace use this header.
@@ -387,15 +448,15 @@ fn hunk_actions(ui: &mut Ui<'_>, hunk: &git::Hunk, staged: bool) -> Option<git::
 }
 
 fn diff(ui: &mut Ui<'_>, s: &mut State) {
-    let full = s.files_only;
+    let editable = s.commit.is_none();
     let mut hide_numbers = s.editor.hide_numbers;
     let mut operation = None;
     let Some(f) = s.selected_file() else {
         center(
             ui,
-            if s.busy() {
+            if s.busy() && s.tab_target().is_none() {
                 "正在读取…"
-            } else if full && !s.editor.search.trim().is_empty() {
+            } else if editable && !s.editor.search.trim().is_empty() {
                 "没有匹配的文件"
             } else if s.commit.is_none() {
                 "工作区干净，暂无更改"
@@ -408,12 +469,12 @@ fn diff(ui: &mut Ui<'_>, s: &mut State) {
     let patch = &s.patch;
     ui.row()
         .w_fill()
-        .h(if full { 28 } else { 30 })
-        .px(if full { 6 } else { 11 })
+        .h(if editable { 28 } else { 30 })
+        .px(if editable { 6 } else { 11 })
         .gap(8)
-        .bg(if full { composer::BAR } else { PANEL })
+        .bg(if editable { composer::BAR } else { PANEL })
         .children(|ui| {
-            if full {
+            if editable {
                 badge(ui, f.code);
                 ui.text(&f.path)
                     .w_fill()
@@ -472,13 +533,7 @@ fn diff(ui: &mut Ui<'_>, s: &mut State) {
                 .truncate()
                 .font_medium()
                 .selectable();
-            ui.text(match s.selected.as_ref().map(|p| &p.0) {
-                Some(Source::Work) => "工作区",
-                Some(Source::Index) => "暂存区",
-                _ => "只读",
-            })
-            .text_size(12)
-            .muted();
+            ui.text("只读").text_size(12).muted();
             if !patch.lines.is_empty() {
                 ui.text(format_args!("+{}", patch.adds))
                     .text_color(TEAL)
@@ -503,25 +558,18 @@ fn diff(ui: &mut Ui<'_>, s: &mut State) {
     );
     ui.key(key, |ui| {
         let view_width = (ui.available_width() - 9.).max(260.);
-        let min_width = patch
-            .lines
-            .iter()
-            .map(|l| l.text.chars().count())
-            .max()
-            .unwrap_or_default()
-            .min(16384) as f32
-            * if full { 7. } else { 8. }
-            + if full { 96. } else { 135. };
+        let min_width = patch.max_width.min(16384) as f32 * if editable { 7. } else { 8. }
+            + if editable { 96. } else { 135. };
         let offset = ui.local("diff-x", || 0.);
         let (_, scroll) = ui.scroll().both_axes().fill().children_with_response(|ui| {
             ui.column().fill().min_w(min_width).children(|ui| {
                 ui.list(patch.lines.len())
-                    .row_height(if full { 20 } else { 21 })
+                    .row_height(if editable { 20 } else { 21 })
                     .fill()
                     .show(|ui, i| {
                         let line = &patch.lines[i];
                         if line.kind == '@' {
-                            if s.commit.is_none() {
+                            if editable {
                                 let Ok(index) = patch.headers.binary_search(&i) else {
                                     return;
                                 };
@@ -533,12 +581,10 @@ fn diff(ui: &mut Ui<'_>, s: &mut State) {
                                     .h_fill()
                                     .px(6)
                                     .gap(5)
-                                    .bg(if full { Color::hex(0xf9f9f9) } else { HOVER })
+                                    .bg(Color::hex(0xf9f9f9))
                                     .children(|ui| {
-                                        if (!full || !hide_numbers) && view_width > 380. {
-                                            ui.column()
-                                                .w(if full { 65 } else { 97 })
-                                                .children(|_| {});
+                                        if !hide_numbers && view_width > 380. {
+                                            ui.column().w(65).children(|_| {});
                                         }
                                         if let Some(hunk) = patch.hunk(f, n) {
                                             if let Some(op) = hunk_actions(ui, &hunk, in_index) {
@@ -577,7 +623,7 @@ fn diff(ui: &mut Ui<'_>, s: &mut State) {
                             ),
                             _ => (WHITE, INK, Color::hex(0xf7f9fb)),
                         };
-                        let bg = if full {
+                        let bg = if editable {
                             match line.kind {
                                 '+' => Color::hex(0xdcffdc),
                                 '-' => Color::hex(0xffe8e8),
@@ -586,28 +632,28 @@ fn diff(ui: &mut Ui<'_>, s: &mut State) {
                         } else {
                             bg
                         };
-                        let fg = if full { INK } else { fg };
+                        let fg = if editable { INK } else { fg };
                         ui.row()
                             .fill()
-                            .gap(if full { 4 } else { 9 })
+                            .gap(if editable { 4 } else { 9 })
                             .bg(bg)
                             .mono()
-                            .text_size(if full { 12 } else { 13 })
+                            .text_size(if editable { 12 } else { 13 })
                             .children(|ui| {
-                                if !full || !hide_numbers {
+                                if !editable || !hide_numbers {
                                     ui.row()
-                                        .w(if full { 72 } else { 104 })
+                                        .w(if editable { 72 } else { 104 })
                                         .h_fill()
                                         .pr(5)
-                                        .bg(if full { WHITE } else { gutter })
+                                        .bg(if editable { WHITE } else { gutter })
                                         .text_color(MUTED)
-                                        .text_size(if full { 11 } else { 12 })
+                                        .text_size(if editable { 11 } else { 12 })
                                         .children(|ui| {
                                             for n in [line.old, line.new] {
                                                 ui.text(
                                                     n.map(|v| v.to_string()).unwrap_or_default(),
                                                 )
-                                                .w(if full { 33 } else { 48 })
+                                                .w(if editable { 33 } else { 48 })
                                                 .text_align(Align::End);
                                             }
                                         });
@@ -635,10 +681,25 @@ fn diff(ui: &mut Ui<'_>, s: &mut State) {
         }
     }
 }
-pub fn show(ui: &mut Ui<'_>, s: &mut State, width: &mut f32, height: &mut f32) {
+pub fn staging(ui: &mut Ui<'_>, s: &mut State, width: &mut f32, height: &mut f32) {
     ui.resizable(width)
-        .min(if s.files_only { 340 } else { 255 })
-        .min_rest(if s.files_only { 305 } else { 360 })
-        .first(|ui| files(ui, s, height))
+        .min(340)
+        .min_rest(305)
+        .first(|ui| {
+            ui.resizable(height)
+                .vertical()
+                .min(67)
+                .min_rest(93)
+                .first(|ui| section(ui, s, Source::Index))
+                .second(|ui| section(ui, s, Source::Work));
+        })
+        .second(|ui| diff(ui, s));
+}
+
+pub fn commit_details(ui: &mut Ui<'_>, s: &mut State, index: usize, width: &mut f32) {
+    ui.resizable(width)
+        .min(255)
+        .min_rest(360)
+        .first(|ui| commit_files(ui, s, index))
         .second(|ui| diff(ui, s));
 }

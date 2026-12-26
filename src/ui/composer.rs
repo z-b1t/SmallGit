@@ -3,6 +3,8 @@ use std::collections::BTreeSet;
 
 pub const BAR: Color = Color::hex(0xf5f5f5);
 pub const BORDER: Color = Color::hex(0xd0d0d0);
+const FILTER_HEIGHT: f32 = 28.;
+const MIN_STAGING_HEIGHT: f32 = 188.;
 
 #[derive(Default)]
 pub struct Editor {
@@ -18,12 +20,16 @@ pub struct Editor {
     pub discard: Option<git::Hunk>,
     pub marked: BTreeSet<usize>,
     pub anchor: usize,
-    width: f32,
-    staged: f32,
-    height: f32,
-    last_area: (f32, f32),
+    file_ratio: Option<f32>,
+    staged_ratio: Option<f32>,
+    height: Option<f32>,
 }
 impl Editor {
+    pub fn file_filter(&self) -> impl Fn(&File) -> bool + use<> {
+        let query = self.search.trim().to_lowercase();
+        move |file| query.is_empty() || file.search_label().contains(&query)
+    }
+
     pub fn reset_options(&mut self) {
         self.prefilled = false;
         self.options = git::CommitOptions::default();
@@ -45,36 +51,20 @@ pub fn open_comparison(ui: &mut Ui<'_>, url: &str) {
     }
 }
 
-pub fn page(ui: &mut Ui<'_>, s: &mut State, sidebar: f32) {
-    let (w, h) = ui.window_size();
-    let mut height = s.editor.height.max(142.);
-    if s.editor.height == 0. {
-        height = 157.;
-    }
-    let width = (w - sidebar - 5.).max(560.);
-    let top = h
-        - TITLE_HEIGHT as f32
-        - 122.
-        - 30.
-        - height
-        - 4.
-        - if s.repo.current().merge.is_some() {
-            36.
-        } else {
-            0.
-        };
-    let old = s.editor.last_area;
-    let mut files = if old.0 > 0. {
-        s.editor.width * width / old.0
-    } else {
-        width / 2.
+// The history pane has the same staging controls, without the commit editor below it.
+pub fn workspace(ui: &mut Ui<'_>, s: &mut State, history_height: Option<f32>) {
+    let mut height = s.editor.height.unwrap_or(157.);
+    let available = chrome::workspace_height(ui, s) - SPLITTER;
+    let filters_height = FILTER_HEIGHT + 1.;
+    // CPUI clamps a split to fit a small window without changing its stored size.
+    let area = match history_height {
+        Some(lower) => lower.min(available - HISTORY_MIN_HEIGHT) - filters_height,
+        None => (available - filters_height - height).max(MIN_STAGING_HEIGHT),
     };
-    let mut staged = if old.1 > 0. {
-        s.editor.staged * top / old.1
-    } else {
-        top / 2.
-    };
-    s.editor.last_area = (width, top);
+    let width = (ui.available_width() - SPLITTER).max(1.);
+    let rows = (area - SPLITTER).max(1.);
+    let mut files = width * s.editor.file_ratio.unwrap_or(0.5);
+    let mut staged = rows * s.editor.staged_ratio.unwrap_or(0.5);
     let mut t = ui.theme();
     t.radius = 1.;
     t.control_height_sm = 20.;
@@ -83,22 +73,27 @@ pub fn page(ui: &mut Ui<'_>, s: &mut State, sidebar: f32) {
     t.background = WHITE;
     ui.with_theme(t, |ui| {
         filters(ui, s);
+        if history_height.is_some() {
+            changes::staging(ui, s, &mut files, &mut staged);
+            return;
+        }
         ui.resizable(&mut height)
             .vertical()
             .size_second()
             .min(142)
             .max(340)
-            .min_rest(188)
-            .first(|ui| changes::show(ui, s, &mut files, &mut staged))
+            .min_rest(MIN_STAGING_HEIGHT)
+            .first(|ui| changes::staging(ui, s, &mut files, &mut staged))
             .second(|ui| panel(ui, s));
     });
-    s.editor.width = files;
-    s.editor.staged = staged;
-    s.editor.height = height;
+    s.editor.file_ratio = Some(files / width);
+    s.editor.staged_ratio = Some(staged / rows);
+    s.editor.height = Some(height);
 }
 
 fn filters(ui: &mut Ui<'_>, s: &mut State) {
-    ui.row().w_fill().h(28).bg(BAR).gap(4).px(4).children(|ui| {
+    let bar = ui.row().w_fill().h(FILTER_HEIGHT).bg(BAR);
+    bar.gap(4).px(4).children(|ui| {
         let order = if s.editor.by_path {
             "待定的文件，按路径排序"
         } else {
@@ -149,25 +144,12 @@ fn filters(ui: &mut Ui<'_>, s: &mut State) {
             .icon(I::Search)
             .clearable()
             .placeholder("搜索")
+            .aria_label("筛选更改的文件")
             .changed()
         {
             s.editor.marked.clear();
-            let q = s.editor.search.trim().to_lowercase();
-            if !s
-                .selected_file()
-                .is_some_and(|f| f.label().to_lowercase().contains(&q))
-            {
-                let next = [Source::Work, Source::Index].into_iter().find_map(|src| {
-                    s.list(&src)
-                        .iter()
-                        .position(|f| f.label().to_lowercase().contains(&q))
-                        .map(|i| (src, i))
-                });
-                if let Some((src, n)) = next {
-                    s.choose(src, n);
-                } else {
-                    s.selected = None;
-                }
+            if !s.selected_file().is_some_and(s.editor.file_filter()) {
+                s.select(None);
             }
         }
     });
@@ -358,13 +340,12 @@ pub fn dialogs(ui: &mut Ui<'_>, s: &mut State) {
     ui.dialog("confirm-commit")
         .title("确认提交选项")
         .children(|ui| {
-            ui.text(format_args!(
-                "{}   ·   {} 个已暂存文件",
-                s.repo.current().label(),
-                s.repo.status.staged.len()
-            ))
-            .font_semibold()
-            .w_fill();
+            branch_line(
+                ui,
+                s.repo.current(),
+                "",
+                format_args!("   ·   {} 个已暂存文件", s.repo.status.staged.len()),
+            );
             if !s.editor.search.trim().is_empty() {
                 ui.text("提交会包含整个暂存区，包括当前搜索结果中未显示的文件。")
                     .text_color(RED)

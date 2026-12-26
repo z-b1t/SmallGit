@@ -3,6 +3,7 @@ mod hunks;
 mod library_panel;
 mod progress;
 mod repositories;
+mod session;
 mod workspace;
 
 use super::*;
@@ -161,13 +162,12 @@ impl WindowTest {
     fn click_control(&mut self, role: Role, label: &str) {
         self.click_nth(role, label, 0);
     }
-    fn click_nth(&mut self, role: Role, label: &str, index: usize) {
+    fn control_rect(&self, role: Role, label: &str, index: usize) -> cpui::accesskit::Rect {
         let tree = self.ctx.accessibility();
-        let rect = tree
-            .nodes
+        tree.nodes
             .iter()
             .map(|(_, node)| node)
-            .filter(|node| node.role() == role && node.label() == Some(label))
+            .filter(|node| node.role() == role && node.label().or(node.value()) == Some(label))
             .nth(index)
             .and_then(|node| node.bounds())
             .unwrap_or_else(|| {
@@ -178,7 +178,10 @@ impl WindowTest {
                         .map(|(_, n)| (n.role(), n.label()))
                         .collect::<Vec<_>>()
                 )
-            });
+            })
+    }
+    fn click_nth(&mut self, role: Role, label: &str, index: usize) {
+        let rect = self.control_rect(role, label, index);
         self.click(
             ((rect.x0 + rect.x1) * 0.5) as f32,
             ((rect.y0 + rect.y1) * 0.5) as f32,

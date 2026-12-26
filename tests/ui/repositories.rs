@@ -27,9 +27,10 @@ fn tabs_and_context_actions() {
     w.app.state.open_path(g.root.join("Assets"));
     w.wait();
     assert_eq!(w.app.state.draft, "尚未提交的说明");
-    w.context(350., 670. + caption);
+    let file = w.control_rect(Role::Label, "Assets/Scripts/Game/PlayerInventory.cs", 0);
+    w.context(file.x0 as f32 + 10., ((file.y0 + file.y1) * 0.5) as f32);
     w.screenshot("file-menu");
-    w.click(410., 734. + caption);
+    w.click_control(Role::MenuItem, "丢弃未暂存修改…");
     assert_eq!(
         w.app.state.forms.discard.as_ref().unwrap().file.path,
         "Assets/Scripts/Game/PlayerInventory.cs"
@@ -152,6 +153,10 @@ fn double_click_interrupts_history_preview() {
     w.click(83., 307. + h);
     assert_eq!(w.app.state.repo.target().unwrap().name, "main");
     assert_eq!(g.status().unwrap().head.branch, "feature");
+    w.screenshot("branch-preview");
+    w.click_control(Role::Button, "清除历史筛选");
+    assert!(w.app.state.repo.target().is_none());
+    assert_eq!(w.app.state.repo.current().branch, "feature");
 }
 
 #[test]

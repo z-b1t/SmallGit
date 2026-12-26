@@ -1,7 +1,7 @@
 use super::*;
 
 #[cfg(windows)]
-pub fn title_bar(ui: &mut Ui<'_>, title: &str) {
+pub fn title_bar(ui: &mut Ui<'_>, s: &State) {
     let maximized = ui.window_maximized();
     let (label, icon) = if maximized {
         ("还原", I::WindowRestore)
@@ -15,7 +15,18 @@ pub fn title_bar(ui: &mut Ui<'_>, title: &str) {
         .bg(HEADER)
         .drag_window()
         .children(|ui| {
-            ui.text(title).text_color(WHITE).w_fill().truncate();
+            if s.ready() && !s.restoring() {
+                branch_line(
+                    ui,
+                    s.repo.current(),
+                    format_args!("{}  ·  ", s.repo.name()),
+                    "  —  GitTools",
+                )
+                .text_color(WHITE)
+                .truncate();
+            } else {
+                ui.text("GitTools").text_color(WHITE).w_fill();
+            }
             let mut caption = ui.theme();
             caption.foreground = WHITE;
             caption.muted = HEADER.mix(WHITE, 0.16);
@@ -113,18 +124,14 @@ fn run(ui: &mut Ui<'_>, s: &mut State, tool: Tool) {
         Tool::About => ui.open_dialog("about"),
         Tool::Close => s.close_tab = true,
         Tool::Copy => ui.copy_text(s.repo.root.display()),
-        Tool::Work => {
-            s.files_only = true;
-            s.select(None);
-        }
-        Tool::History => s.files_only = false,
-        Tool::Commit => {
+        Tool::Work | Tool::Commit => {
             s.files_only = true;
             if s.commit.is_some() {
                 s.select(None);
             }
-            s.editor.focus = true;
+            s.editor.focus = matches!(tool, Tool::Commit);
         }
+        Tool::History => s.files_only = false,
         Tool::Branch => {
             s.forms.branch_base = None;
             s.branch.clear();
@@ -181,7 +188,13 @@ fn menu(ui: &mut Ui<'_>, s: &mut State, title: &str, items: &[(&str, Tool)]) {
         });
     ui.dropdown_menu(&response).children(|ui| {
         for &(name, tool) in items {
-            let available = s.ready() || matches!(tool, Tool::Open | Tool::CloneRepo | Tool::About);
+            let available = matches!(tool, Tool::Open | Tool::CloneRepo | Tool::About)
+                || (s.ready()
+                    && (!s.suspended()
+                        || matches!(
+                            tool,
+                            Tool::Close | Tool::Refresh | Tool::Copy | Tool::Folder
+                        )));
             if ui.menu_item(name).disabled(!available).clicked() {
                 run(ui, s, tool);
             }
@@ -192,7 +205,8 @@ fn menu(ui: &mut Ui<'_>, s: &mut State, title: &str, items: &[(&str, Tool)]) {
 pub fn top(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
     use Network::*;
     use Tool::*;
-    ui.row().h(32).w_fill().px(12).bg(HEADER).children(|ui| {
+    let menu_bar = ui.row().h(32).w_fill().px(12).bg(HEADER);
+    menu_bar.disabled(s.locked()).children(|ui| {
         ui.row().gap(7).pr(14).children(|ui| {
             ui.icon(I::GitBranch).size(19).text_color(WHITE);
             ui.text("GitTools")
@@ -261,7 +275,11 @@ pub fn top(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
         return;
     }
     tabs.strip(ui, s);
-    ui.row().h(58).px(10).w_fill().bg(PANEL).children(|ui| {
+    if s.restoring() || s.suspended() {
+        return;
+    }
+    let toolbar = ui.row().h(58).px(10).w_fill().bg(PANEL);
+    toolbar.disabled(s.locked()).children(|ui| {
         for (icon, name, tool) in [
             (I::Commit, "提交", Commit),
             (I::ArrowDown, "拉取", Remote(Pull)),
@@ -327,6 +345,7 @@ pub fn top(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
     if s.repo.current().merge.is_some() {
         ui.row()
             .h(36)
+            .disabled(s.locked())
             .px(12)
             .gap(10)
             .w_fill()
@@ -487,114 +506,133 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
         }
         ui.column().h(10).children(|_| {});
         rule(ui);
-        ui.scroll().fill().pt(6).children(|ui| {
-            for (k, (icon, title)) in [
-                (I::GitBranch, "分支"),
-                (I::Tag, "标签"),
-                (I::Cloud, "远程"),
-                (I::Archive, "贮藏"),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let count = s.repo.refs.iter().filter(|r| r.group == k).count();
-                let (_, toggle) = ui
-                    .row()
-                    .h(32)
-                    .w_fill()
-                    .px(11)
-                    .gap(7)
-                    .hover(|r| r.bg(HOVER))
-                    .children_with_response(|ui| {
-                        ui.icon(if s.open[k] {
-                            I::ChevronDown
-                        } else {
-                            I::ChevronRight
-                        })
-                        .size(13);
-                        ui.icon(icon).size(16).text_color(MUTED);
-                        ui.text(title).font_semibold();
-                        ui.spacer();
-                        ui.text(count).text_size(12).text_color(MUTED);
-                    });
-                if toggle.clicked() {
-                    s.open[k] = !s.open[k];
-                }
-                if !s.open[k] {
-                    continue;
-                }
-                let mut next = None;
-                let mut checkout = None;
-                for r in s.repo.refs.iter().filter(|r| r.group == k) {
-                    let head = k == 0 && r.name == s.repo.current().branch;
-                    let active = s.repo.scope.reference.as_ref() == Some(&r.key);
-                    let (_, entry) = ui
-                        .row()
-                        .h(27)
-                        .pl(31)
-                        .pr(8)
-                        .gap(6)
-                        .w_fill()
-                        .when(active, |u| u.bg(HOVER))
-                        .hover(|r| r.bg(HOVER))
-                        .children_with_response(|ui| {
-                            if head {
-                                ui.icon(I::Check).size(14).text_color(BLUE);
-                            } else {
-                                ui.column().w(14).children(|_| {});
+        if s.groups.iter().map(Vec::len).sum::<usize>() != s.repo.refs.len() {
+            s.groups = Default::default();
+            for (i, reference) in s.repo.refs.iter().enumerate() {
+                s.groups[reference.group].push(i);
+            }
+        }
+        let headers = [
+            (I::GitBranch, "分支"),
+            (I::Tag, "标签"),
+            (I::Cloud, "远程"),
+            (I::Archive, "贮藏"),
+        ];
+        // Keep row mapping fixed for the current frame even when a click
+        // collapses a group. CPUI measures the 32px headers as they enter view.
+        let lengths: [usize; 4] =
+            std::array::from_fn(|i| 1 + if s.open[i] { s.groups[i].len() } else { 0 });
+        let mut next = None;
+        let mut checkout = None;
+        ui.column().fill().pt(6).children(|ui| {
+            ui.list(lengths.iter().sum())
+                .estimated_row_height(27)
+                .fill()
+                .show(|ui, mut row| {
+                    let mut k = 0;
+                    while row >= lengths[k] {
+                        row -= lengths[k];
+                        k += 1;
+                    }
+                    if row == 0 {
+                        let count = s.groups[k].len();
+                        let (icon, title) = headers[k];
+                        let (_, toggle) = ui
+                            .row()
+                            .h(32)
+                            .w_fill()
+                            .px(11)
+                            .gap(7)
+                            .hover(|r| r.bg(HOVER))
+                            .children_with_response(|ui| {
+                                ui.icon(if s.open[k] {
+                                    I::ChevronDown
+                                } else {
+                                    I::ChevronRight
+                                })
+                                .size(13);
+                                ui.icon(icon).size(16).text_color(MUTED);
+                                ui.text(title).font_semibold();
+                                ui.spacer();
+                                ui.text(count).text_size(12).text_color(MUTED);
+                            });
+                        if toggle.clicked() {
+                            s.open[k] = !s.open[k];
+                        }
+                        return;
+                    }
+                    let r = &s.repo.refs[s.groups[k][row - 1]];
+                    ui.key(&r.key, |ui| {
+                        let head = r.is_current_branch(s.repo.current());
+                        let active = s.repo.scope.reference.as_ref() == Some(&r.key);
+                        let (_, entry) = ui
+                            .row()
+                            .h(27)
+                            .pl(31)
+                            .pr(8)
+                            .gap(6)
+                            .w_fill()
+                            .when(active, |u| u.bg(HOVER))
+                            .hover(|r| r.bg(HOVER))
+                            .children_with_response(|ui| {
+                                if head {
+                                    ui.icon(I::Check).size(14).text_color(BLUE);
+                                } else {
+                                    ui.column().w(14).children(|_| {});
+                                }
+                                ui.text(&r.name)
+                                    .when(head, |t| t.font_bold())
+                                    .w_fill()
+                                    .truncate()
+                                    .text_color(if head || active { BLUE } else { INK });
+                            });
+                        ui.context_menu(&entry).children(|ui| {
+                            if ui.menu_item("查看历史").icon(I::History).clicked() {
+                                next = Some(r.key.clone());
                             }
-                            ui.text(&r.name)
-                                .w_fill()
-                                .truncate()
-                                .text_color(if head || active { BLUE } else { INK });
+                            if k == 0
+                                && !head
+                                && ui.menu_item("切换到此分支…").icon(I::GitBranch).clicked()
+                            {
+                                s.forms.branch_base = None;
+                                s.create = false;
+                                s.branch.clone_from(&r.name);
+                                ui.open_dialog("branch");
+                            }
+                            if matches!(k, 0 | 2)
+                                && !head
+                                && ui.menu_item("合并到当前分支…").icon(I::GitMerge).clicked()
+                            {
+                                s.forms.merge.clone_from(&r.key);
+                                s.forms.ff_only = false;
+                                ui.open_dialog("merge");
+                            }
+                            if k == 3 && ui.menu_item("恢复这条贮藏…").icon(I::Archive).clicked()
+                            {
+                                s.forms.stash_oid.clone_from(&r.oid);
+                                ui.open_dialog("apply");
+                            }
+                            ui.menu_separator();
+                            if ui.menu_item("复制名称").icon(I::Copy).clicked() {
+                                ui.copy_text(&r.name);
+                            }
+                            if ui.menu_item("复制提交 ID").clicked() {
+                                ui.copy_text(&r.oid);
+                            }
                         });
-                    ui.context_menu(&entry).children(|ui| {
-                        if ui.menu_item("查看历史").icon(I::History).clicked() {
+                        if entry.double_clicked() && matches!(k, 0 | 2) {
+                            checkout = Some(r.clone());
+                        } else if entry.clicked() {
                             next = Some(r.key.clone());
                         }
-                        if k == 0
-                            && !head
-                            && ui.menu_item("切换到此分支…").icon(I::GitBranch).clicked()
-                        {
-                            s.forms.branch_base = None;
-                            s.create = false;
-                            s.branch.clone_from(&r.name);
-                            ui.open_dialog("branch");
-                        }
-                        if matches!(k, 0 | 2)
-                            && !head
-                            && ui.menu_item("合并到当前分支…").icon(I::GitMerge).clicked()
-                        {
-                            s.forms.merge.clone_from(&r.key);
-                            s.forms.ff_only = false;
-                            ui.open_dialog("merge");
-                        }
-                        if k == 3 && ui.menu_item("恢复这条贮藏…").icon(I::Archive).clicked()
-                        {
-                            s.forms.stash_oid.clone_from(&r.oid);
-                            ui.open_dialog("apply");
-                        }
-                        ui.menu_separator();
-                        if ui.menu_item("复制名称").icon(I::Copy).clicked() {
-                            ui.copy_text(&r.name);
-                        }
-                        if ui.menu_item("复制提交 ID").clicked() {
-                            ui.copy_text(&r.oid);
-                        }
                     });
-                    if entry.double_clicked() && matches!(k, 0 | 2) {
-                        checkout = Some(r.clone());
-                    } else if entry.clicked() {
-                        next = Some(r.key.clone());
-                    }
-                }
-                if let Some(reference) = checkout {
-                    s.request(Job::Write(Action::Checkout(reference)));
-                } else if let Some(key) = next {
-                    s.scope_ref(Some(key));
-                }
-            }
+                });
         });
+        if let Some(reference) = checkout {
+            s.request(Job::Write(Action::Checkout(reference)));
+        } else if let Some(key) = next {
+            s.scope_ref(Some(key));
+        }
     });
 }
 fn stop_button(ui: &mut Ui<'_>, s: &State) {
@@ -634,8 +672,24 @@ pub fn progress(ui: &mut Ui<'_>, s: &State) {
         });
 }
 
+fn show_footer(s: &State) -> bool {
+    !s.restoring() && (!s.files_only || !s.ready() || s.network_running())
+}
+
+pub fn workspace_height(ui: &Ui<'_>, s: &State) -> f32 {
+    // Menu, repository tabs, toolbar and rule above the workspace.
+    let top = TITLE_HEIGHT as f32 + 32. + 30. + 58. + 1.;
+    let merge = if s.repo.current().merge.is_some() {
+        36.
+    } else {
+        0.
+    };
+    let footer = if show_footer(s) { 28. } else { 0. };
+    ui.window_size().1 - top - merge - footer
+}
+
 pub fn footer(ui: &mut Ui<'_>, s: &State) {
-    if s.files_only && s.ready() && !s.network_running() {
+    if !show_footer(s) {
         return;
     }
     rule(ui);
@@ -650,7 +704,11 @@ pub fn footer(ui: &mut Ui<'_>, s: &State) {
         .children(|ui| {
             if s.ready() {
                 ui.icon(I::GitBranch).size(14);
-                ui.text(s.repo.current().label()).w(155).truncate();
+                let head = s.repo.current();
+                ui.text(head.label())
+                    .when(!head.branch.is_empty(), |t| t.font_bold())
+                    .w(155)
+                    .truncate();
                 let status = &s.repo.status;
                 if !status.upstream.is_empty() {
                     ui.text(format_args!("↑ {}   ↓ {}", status.ahead, status.behind))
