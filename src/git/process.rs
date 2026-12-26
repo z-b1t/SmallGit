@@ -1,0 +1,188 @@
+use std::{
+    io::{Read, Write},
+    path::PathBuf,
+    process::{Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+pub type Result<T> = std::result::Result<T, String>;
+pub const PATCH_LIMIT: usize = 2 * 1024 * 1024;
+const LIMIT: usize = 48 * 1024 * 1024;
+
+#[derive(Clone, Default)]
+pub struct Git {
+    pub root: PathBuf,
+    pub cancel: Arc<AtomicBool>,
+}
+
+fn read_pipe(mut pipe: impl Read, limit: usize) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    (&mut pipe)
+        .take((limit + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    // Drain excess data without keeping the entire diff or progress log in memory.
+    if bytes.len() > limit {
+        std::io::copy(&mut pipe, &mut std::io::sink())?;
+    }
+    Ok(bytes)
+}
+
+fn message(text: &[u8]) -> String {
+    // Avoid reflecting URL credentials into the UI.
+    let mut s = String::from_utf8_lossy(text).trim().to_string();
+    let mut cursor = 0;
+    while let Some(i) = s[cursor..].find("://") {
+        let start = cursor + i + 3;
+        let host = s[start..]
+            .split(['/', ' ', '\n', '\r', '\t'])
+            .next()
+            .unwrap_or_default();
+        if let Some(n) = host.rfind('@') {
+            s.replace_range(start..start + n, "***");
+        }
+        cursor = start;
+    }
+    s.chars().take(1500).collect()
+}
+
+impl Git {
+    pub fn new(root: PathBuf) -> Self {
+        Self {
+            root,
+            ..Self::default()
+        }
+    }
+    pub fn read(&self, args: &[&str]) -> Result<Vec<u8>> {
+        self.run(args, None, LIMIT, false)
+    }
+    pub fn text(&self, args: &[&str]) -> Result<String> {
+        let bytes = self.read(args)?;
+        Ok(String::from_utf8(bytes)
+            .map_err(|_| "Git 返回了不支持的路径编码")?
+            .trim_end_matches(['\r', '\n'])
+            .to_owned())
+    }
+    pub fn run(
+        &self,
+        args: &[&str],
+        input: Option<&[u8]>,
+        limit: usize,
+        no_index: bool,
+    ) -> Result<Vec<u8>> {
+        if self.cancel.load(Ordering::Relaxed) {
+            return Err("已取消操作".into());
+        }
+        let mut cmd = Command::new("git");
+        cmd.current_dir(&self.root)
+            .args([
+                "--no-pager",
+                "--literal-pathspecs",
+                "-c",
+                "color.ui=false",
+                "-c",
+                "core.quotepath=false",
+                "-c",
+                "log.showSignature=false",
+            ])
+            .args(args)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .env("GIT_MERGE_AUTOEDIT", "no")
+            .env("LC_ALL", "C")
+            .stdin(if input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        for key in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_COMMON_DIR",
+            "GIT_OBJECT_DIRECTORY",
+            "GIT_PREFIX",
+        ] {
+            cmd.env_remove(key);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
+        }
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("无法启动 Git，请检查 Git 是否已安装及仓库路径是否有效。{e}"))?;
+        let out = child.stdout.take().unwrap();
+        let err = child.stderr.take().unwrap();
+        let stdout = thread::spawn(move || read_pipe(out, limit));
+        let stderr = thread::spawn(move || read_pipe(err, 64 * 1024));
+        let sent = if let Some(data) = input {
+            child.stdin.take().unwrap().write_all(data)
+        } else {
+            Ok(())
+        };
+        let start = Instant::now();
+        let timeout = if matches!(args.first(), Some(&"fetch" | &"pull" | &"push")) {
+            300
+        } else {
+            120
+        };
+        let status = loop {
+            if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+                break status;
+            }
+            let cancelled = self.cancel.load(Ordering::Relaxed);
+            if cancelled || start.elapsed() > Duration::from_secs(timeout) {
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    let _ = Command::new("taskkill.exe")
+                        .args(["/PID", &child.id().to_string(), "/T", "/F"])
+                        .creation_flags(0x08000000)
+                        .output();
+                }
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(if cancelled {
+                    "已请求中止。请刷新并检查仓库状态。"
+                } else {
+                    "Git 操作超时，请检查网络、凭据或仓库状态。"
+                }
+                .into());
+            }
+            thread::sleep(Duration::from_millis(8));
+        };
+        let out = stdout
+            .join()
+            .map_err(|_| "读取 Git 输出失败")?
+            .map_err(|e| e.to_string())?;
+        let err = stderr
+            .join()
+            .map_err(|_| "读取 Git 错误信息失败")?
+            .map_err(|e| e.to_string())?;
+        if !(status.success() || no_index && status.code() == Some(1)) {
+            let detail = message(if err.is_empty() { &out } else { &err });
+            return Err(format!(
+                "git {} 执行失败。{}",
+                args[0],
+                if detail.is_empty() {
+                    status.to_string()
+                } else {
+                    detail
+                }
+            ));
+        }
+        sent.map_err(|e| e.to_string())?;
+        if out.len() > limit && limit != PATCH_LIMIT {
+            return Err("Git 输出过大，请缩小仓库或历史范围后重试".into());
+        }
+        Ok(out)
+    }
+}

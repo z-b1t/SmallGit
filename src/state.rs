@@ -1,0 +1,419 @@
+use super::*;
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Focus {
+    Keep,
+    Work,
+    Branch,
+    New,
+}
+pub enum Job {
+    Load(PathBuf, Scope, Focus),
+    Write(Action),
+    Files(Source),
+    Diff(Source, File),
+}
+enum Outcome {
+    Loaded(Box<Repo>, Focus),
+    Changed(String, bool, bool),
+    Files(Vec<File>),
+    Diff(Patch),
+}
+struct Running {
+    label: &'static str,
+    obsolete: bool,
+    write: bool,
+    load: bool,
+    remote: bool,
+    cancel: Arc<AtomicBool>,
+    receive: mpsc::Receiver<git::Result<Outcome>>,
+}
+
+pub struct State {
+    pub repo: Repo,
+    pub commit: Option<usize>,
+    pub files: Vec<File>,
+    pub selected: Option<(Source, usize)>,
+    pub patch: Patch,
+    pub files_only: bool,
+    pub query: String,
+    pub filter: String,
+    pub matches: Vec<usize>,
+    pub jump: bool,
+    pub open: [bool; 4],
+    pub draft: String,
+    pub branch: String,
+    pub create: bool,
+    pub remote: String,
+    pub destination: String,
+    pub network: Network,
+    pub input: String,
+    pub error: String,
+    pub recent: Vec<PathBuf>,
+    pub notice: String,
+    pub active: bool,
+    queue: Option<Job>,
+    running: Option<Running>,
+}
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            repo: Repo::default(),
+            commit: None,
+            files: Vec::new(),
+            selected: None,
+            patch: Patch::default(),
+            files_only: false,
+            query: String::new(),
+            filter: String::new(),
+            matches: Vec::new(),
+            jump: false,
+            open: [true, true, true, false],
+            draft: String::new(),
+            branch: String::new(),
+            create: false,
+            remote: String::new(),
+            destination: String::new(),
+            network: Network::Fetch,
+            input: String::new(),
+            error: String::new(),
+            recent: read_recent(),
+            notice: String::new(),
+            active: false,
+            queue: None,
+            running: None,
+        }
+    }
+}
+
+fn recent_path() -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("GitTools/recent.txt"))
+}
+fn read_recent() -> Vec<PathBuf> {
+    recent_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .unwrap_or_default()
+        .lines()
+        .take(8)
+        .map(PathBuf::from)
+        .collect()
+}
+impl State {
+    pub fn ready(&self) -> bool {
+        !self.repo.root.as_os_str().is_empty()
+    }
+    pub fn busy(&self) -> bool {
+        self.queue.is_some() || self.running.is_some()
+    }
+    pub fn locked(&self) -> bool {
+        matches!(self.queue, Some(Job::Write(_) | Job::Load(..)))
+            || self.running.as_ref().is_some_and(|r| r.write || r.load)
+    }
+    pub fn writing(&self) -> bool {
+        matches!(self.queue, Some(Job::Write(_))) || self.running.as_ref().is_some_and(|r| r.write)
+    }
+    pub fn busy_label(&self) -> Option<&'static str> {
+        self.running.as_ref().map(|r| r.label)
+    }
+    pub fn network_running(&self) -> bool {
+        self.running.as_ref().is_some_and(|r| r.remote)
+    }
+    pub fn stop(&self) {
+        if let Some(task) = &self.running
+            && task.remote
+        {
+            task.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+    pub fn request(&mut self, job: Job) {
+        if self.locked() {
+            return;
+        }
+        self.queue = Some(job);
+    }
+    pub fn open_path(&mut self, path: PathBuf) {
+        if !path.as_os_str().is_empty() {
+            self.request(Job::Load(path, Scope::default(), Focus::New));
+        }
+    }
+    pub fn refresh(&mut self) {
+        if self.ready() {
+            self.request(Job::Load(
+                self.repo.root.clone(),
+                self.repo.scope.clone(),
+                Focus::Keep,
+            ));
+        }
+    }
+    pub fn scope(&mut self, scope: Scope, focus: Focus) {
+        self.request(Job::Load(self.repo.root.clone(), scope, focus));
+    }
+    pub fn scope_ref(&mut self, key: Option<String>) {
+        self.scope(
+            Scope {
+                reference: key,
+                remote: self.repo.scope.remote,
+                count: git::PAGE,
+            },
+            Focus::Branch,
+        );
+    }
+    pub fn selected_file(&self) -> Option<&File> {
+        self.selected
+            .as_ref()
+            .and_then(|(source, i)| self.list(source).get(*i))
+    }
+    pub fn list(&self, source: &Source) -> &[File] {
+        match source {
+            Source::Index => &self.repo.status.staged,
+            Source::Work => &self.repo.status.work,
+            Source::History { .. } => &self.files,
+        }
+    }
+    pub fn history_source(&self) -> Option<Source> {
+        let c = self.repo.log.get(self.commit?)?;
+        Some(Source::History {
+            oid: c.oid.clone(),
+            parent: c.parents.first().cloned(),
+        })
+    }
+    pub fn choose(&mut self, src: Source, index: usize) {
+        if self.locked() {
+            return;
+        }
+        if let Some(f) = self.list(&src).get(index).cloned() {
+            self.selected = Some((src.clone(), index));
+            self.patch = Patch::note("读取差异…");
+            self.request(Job::Diff(src, f));
+        }
+    }
+    pub fn select(&mut self, commit: Option<usize>) {
+        self.select_with_path(commit, None);
+    }
+    fn select_with_path(&mut self, commit: Option<usize>, previous: Option<(Source, String)>) {
+        if self.locked() {
+            return;
+        }
+        // A clean worktree needs no follow-up request. Invalidate any pending
+        // response even when there won't be a new job to replace it.
+        self.queue = None;
+        if let Some(running) = &mut self.running {
+            running.obsolete = true;
+        }
+        self.commit = commit;
+        self.selected = None;
+        self.files.clear();
+        self.patch = Patch::default();
+        if let Some(src) = self.history_source() {
+            self.request(Job::Files(src));
+        } else {
+            if let Some((old, name)) = previous {
+                let mut sources = [Source::Work, Source::Index];
+                if old == Source::Index {
+                    sources.reverse();
+                }
+                for source in sources {
+                    if let Some(i) = self.list(&source).iter().position(|f| f.path == name) {
+                        self.choose(source, i);
+                        return;
+                    }
+                }
+            }
+            if !self.repo.status.work.is_empty() {
+                self.choose(Source::Work, 0);
+            } else if !self.repo.status.staged.is_empty() {
+                self.choose(Source::Index, 0);
+            }
+        }
+    }
+    pub fn reindex(&mut self) {
+        self.filter = self.query.trim().to_lowercase();
+        self.matches = self
+            .repo
+            .log
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.search.contains(&self.filter))
+            .map(|(i, _)| i)
+            .collect();
+    }
+    fn install(&mut self, repo: Repo, focus: Focus) {
+        let old = self
+            .commit
+            .and_then(|i| self.repo.log.get(i))
+            .map(|c| c.oid.clone());
+        let last = self
+            .selected
+            .as_ref()
+            .zip(self.selected_file())
+            .map(|((src, _), f)| (src.clone(), f.path.clone()));
+        if focus == Focus::New {
+            if self.repo.root != repo.root {
+                self.draft.clear();
+            }
+            self.files_only = false;
+            self.recent.retain(|p| *p != repo.root);
+            self.recent.insert(0, repo.root.clone());
+            self.recent.truncate(8);
+            if let Some(path) = recent_path()
+                && let Some(base) = path.parent()
+            {
+                let _ = std::fs::create_dir_all(base);
+                let _ = std::fs::write(
+                    path,
+                    self.recent
+                        .iter()
+                        .map(|p| p.to_string_lossy())
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                );
+            }
+        }
+        self.repo = repo;
+        if focus != Focus::Keep {
+            self.query.clear();
+            self.jump = true;
+        }
+        self.reindex();
+        match focus {
+            Focus::Keep => {
+                let id = old.and_then(|id| self.repo.log.iter().position(|c| c.oid == id));
+                self.select_with_path(id, last);
+            }
+            Focus::Branch => {
+                self.files_only = false;
+                let row = self
+                    .repo
+                    .target()
+                    .and_then(|r| self.repo.log.iter().position(|c| c.oid == r.oid));
+                self.select(row);
+            }
+            Focus::Work => self.select_with_path(None, last),
+            Focus::New => self.select(None),
+        }
+    }
+    pub fn poll(&mut self, ui: &mut Ui<'_>) {
+        let Some(running) = &self.running else {
+            return;
+        };
+        let result = match running.receive.try_recv() {
+            Ok(r) => r,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(_) => Err("后台任务意外退出".into()),
+        };
+        let write = running.write;
+        let obsolete = running.obsolete;
+        self.running = None;
+        // A newer selection supersedes both file and patch responses.
+        if obsolete || self.queue.is_some() {
+            return;
+        }
+        match result {
+            Ok(Outcome::Loaded(repo, focus)) => {
+                self.install(*repo, focus);
+                if !self.notice.is_empty() {
+                    ui.toast(std::mem::take(&mut self.notice)).success();
+                }
+            }
+            Ok(Outcome::Files(files)) => {
+                self.files = files;
+                if !self.files.is_empty()
+                    && let Some(src) = self.history_source()
+                {
+                    self.choose(src, 0);
+                }
+            }
+            Ok(Outcome::Diff(patch)) => self.patch = patch,
+            Ok(Outcome::Changed(label, committed, switch)) => {
+                if committed {
+                    self.draft.clear();
+                }
+                self.notice = format!("{label}成功");
+                let scope = if switch {
+                    Scope::default()
+                } else {
+                    self.repo.scope.clone()
+                };
+                self.scope(scope, Focus::Work);
+            }
+            Err(err) => {
+                if self.selected.is_some() && self.patch.note == "读取差异…" {
+                    self.patch = Patch::note("无法读取差异，请刷新重试。");
+                }
+                self.error = if self.notice.is_empty() {
+                    err
+                } else {
+                    format!("{}，但刷新失败。\n{err}", std::mem::take(&mut self.notice))
+                };
+                ui.open_dialog("error");
+                if write {
+                    self.refresh();
+                }
+            }
+        }
+    }
+    pub fn dispatch(&mut self, ui: &mut Ui<'_>) {
+        if self.running.is_some() {
+            return;
+        }
+        let Some(job) = self.queue.take() else {
+            return;
+        };
+        let (send, receive) = mpsc::channel();
+        let label = match &job {
+            Job::Load(..) => "读取仓库",
+            Job::Write(a) => a.label(),
+            Job::Files(_) => "读取文件",
+            Job::Diff(..) => "读取差异",
+        };
+        let path = if let Job::Load(path, ..) = &job {
+            path.clone()
+        } else {
+            self.repo.root.clone()
+        };
+        let git = Git::new(path);
+        self.running = Some(Running {
+            label,
+            obsolete: false,
+            receive,
+            cancel: git.cancel.clone(),
+            load: matches!(job, Job::Load(..)),
+            write: matches!(job, Job::Write(_)),
+            remote: matches!(job, Job::Write(Action::Remote { .. })),
+        });
+        let head = self.repo.current().clone();
+        let wake = ui.waker();
+        thread::spawn(move || {
+            let result = match job {
+                Job::Load(_, scope, focus) => {
+                    git.load(scope).map(|r| Outcome::Loaded(Box::new(r), focus))
+                }
+                Job::Write(a) => git.execute(&head, &a).map(|()| {
+                    Outcome::Changed(
+                        a.label().into(),
+                        matches!(a, Action::Commit { .. }),
+                        matches!(a, Action::Switch { .. }),
+                    )
+                }),
+                Job::Files(Source::History { oid, parent }) => {
+                    git.files(&oid, parent.as_deref()).map(Outcome::Files)
+                }
+                Job::Files(_) => unreachable!(),
+                Job::Diff(source, file) => git.patch(&source, &file).map(Outcome::Diff),
+            };
+            let _ = send.send(result);
+            wake.wake();
+        });
+    }
+}

@@ -1,0 +1,15 @@
+[package]
+name = "gittools-preview"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+cpui = "=0.4.3"
+png = "0.17.16"
+
+[profile.dev]
+debug = 0
+
+[profile.dev.package."*"]
+opt-level = 2
