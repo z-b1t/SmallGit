@@ -23,6 +23,7 @@ pub struct Panel {
     warning: Option<String>,
     opened: bool,
     form: Form,
+    saving: Option<mpsc::Receiver<git::Result<Saved>>>,
 }
 
 #[derive(Default)]
@@ -41,6 +42,12 @@ struct Probe {
     authors: Vec<git::Result<Identity>>,
 }
 
+struct Saved {
+    identities: Vec<Author>,
+    changed: bool,
+    close: bool,
+}
+#[derive(Clone)]
 struct Author {
     saved: Identity,
     edit: Identity,
@@ -66,6 +73,7 @@ impl Panel {
                 warning,
                 opened: false,
                 form: Form::default(),
+                saving: None,
             },
         )
     }
@@ -73,6 +81,36 @@ impl Panel {
     pub fn show(&mut self, ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
         if let Some(warning) = self.warning.take() {
             ui.toast(warning);
+        }
+        if let Some(rx) = &self.saving {
+            if !ui.is_dialog_open("settings") {
+                ui.open_dialog("settings");
+            }
+            let result = match rx.try_recv() {
+                Ok(result) => Some(result),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    Some(Err("保存设置的后台任务已停止，请核对配置。".to_string()))
+                }
+                Err(mpsc::TryRecvError::Empty) => None,
+            };
+            if let Some(result) = result {
+                self.saving = None;
+                s.saving = false;
+                match result {
+                    Ok(saved) => {
+                        self.form.identities = saved.identities;
+                        self.form.error.clear();
+                        tabs.apply_settings(s, Arc::new(self.form.values.clone()), saved.changed);
+                        if saved.close {
+                            ui.close_dialog("settings");
+                        } else {
+                            self.form.probe(ui, s);
+                            ui.toast("已应用设置").success();
+                        }
+                    }
+                    Err(error) => self.form.error = error,
+                }
+            }
         }
         let open = ui.is_dialog_open("settings");
         if open && !self.opened {
@@ -83,7 +121,7 @@ impl Panel {
             self.form.probe(ui, s);
         }
         self.opened = open;
-        if open {
+        if open && self.saving.is_none() {
             self.form.poll();
         }
         // Give the sheet a single, full-height layout. Only the fields scroll.
@@ -102,16 +140,16 @@ impl Panel {
         let width = (ui.window_size().0 * 0.68).clamp(772., 880.);
         ui.with_theme(panel, |ui| {
             ui.sheet("settings").size(width).children(|ui| {
-                ui.with_theme(controls, |ui| self.layout(ui, s, tabs));
+                ui.with_theme(controls, |ui| self.layout(ui, s));
             });
         });
     }
 
-    fn layout(&mut self, ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
+    fn layout(&mut self, ui: &mut Ui<'_>, s: &mut State) {
         let form = &mut self.form;
         let compact = compact(ui);
         let bar_height = if compact { 60 } else { 68 };
-        ui.row().fill().gap(0).children(|ui| {
+        ui.row().fill().gap(0).disabled(s.saving).children(|ui| {
             navigation(ui, &mut form.page, bar_height);
             ui.column().w(1).h_fill().bg(LINE).children(|_| {});
             ui.column().fill().gap(0).children(|ui| {
@@ -156,6 +194,7 @@ impl Panel {
         ui.row()
             .w_fill()
             .h(bar_height)
+            .disabled(s.saving)
             .pl(11)
             .pr(26)
             .gap(10)
@@ -187,19 +226,31 @@ impl Panel {
                     .disabled(s.locked())
                     .clicked();
                 if ok || apply {
-                    match form.save(self.file.as_deref(), s) {
-                        Ok(changed) => {
-                            form.error.clear();
-                            tabs.apply_settings(s, Arc::new(form.values.clone()), changed);
-                            if ok {
-                                ui.close_dialog("settings");
-                            } else {
-                                form.probe(ui, s);
-                                ui.toast("已应用设置").success();
-                            }
-                        }
-                        Err(error) => form.error = error,
-                    }
+                    let file = self.file.clone();
+                    let git = form.git(s);
+                    let new_git = form.values.git_path != s.settings.git_path;
+                    let mut snapshot = Form {
+                        values: form.values.clone(),
+                        identities: form.identities.clone(),
+                        ..Default::default()
+                    };
+                    let (tx, rx) = mpsc::channel();
+                    self.saving = Some(rx);
+                    form.checking = None;
+                    s.saving = true;
+                    let wake = ui.waker();
+                    thread::spawn(move || {
+                        let result =
+                            snapshot
+                                .save(file.as_deref(), git, new_git)
+                                .map(|changed| Saved {
+                                    identities: snapshot.identities,
+                                    changed,
+                                    close: ok,
+                                });
+                        let _ = tx.send(result);
+                        wake.wake();
+                    });
                 }
             });
     }
@@ -341,7 +392,7 @@ impl Form {
         }
     }
 
-    fn save(&mut self, file: Option<&Path>, s: &State) -> git::Result<bool> {
+    fn save(&mut self, file: Option<&Path>, git: Git, new_git: bool) -> git::Result<bool> {
         self.values.validate()?;
         for (name, path) in self.values.programs() {
             #[cfg(target_os = "macos")]
@@ -355,9 +406,8 @@ impl Form {
                 return Err(format!("{name}程序不存在，请检查路径。"));
             }
         }
-        let git = self.git(s);
         let changed = self.identities.iter().any(|a| a.saved != a.edit);
-        if self.values.git_path != s.settings.git_path {
+        if new_git {
             if changed {
                 return Err("请分开应用 Git 路径与身份的更改，避免写入其他配置。".into());
             }

@@ -224,7 +224,7 @@ impl WindowTest {
 
 impl WindowTest {
     fn press_add(&mut self) -> cpui::Id {
-        self.ctx.input.pointer = Some((224., 47. + TITLE_HEIGHT as f32));
+        self.ctx.input.pointer = Some((224., 47.));
         self.ctx.input.pressed = true;
         self.frame();
         self.ctx.input.released = true;

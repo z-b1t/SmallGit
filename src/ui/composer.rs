@@ -73,6 +73,10 @@ pub fn workspace(ui: &mut Ui<'_>, s: &mut State, history_height: Option<f32>) {
     t.background = WHITE;
     ui.with_theme(t, |ui| {
         filters(ui, s);
+        if !s.prepare_views(ui) {
+            center(ui, "正在整理文件列表…");
+            return;
+        }
         if history_height.is_some() {
             changes::staging(ui, s, &mut files, &mut staged);
             return;

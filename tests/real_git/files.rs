@@ -217,7 +217,7 @@ fn batch_staging_and_message_only_amend() {
         &g,
         Action::Commit {
             message: "修改说明".into(),
-            index: vec![],
+            index: Default::default(),
             options: CommitOptions {
                 amend: true,
                 ..Default::default()
@@ -376,4 +376,313 @@ fn oversized_preview_returns_a_note_and_does_not_affect_following_commands() {
     assert!(patch.note.contains("2 MiB"));
     assert!(patch.lines.is_empty());
     assert_eq!(g.status().unwrap().work, [file]);
+}
+
+#[test]
+fn directory_replacements_never_include_unselected_paths() {
+    let tmp = Fixture::new();
+    let g = tmp.repo();
+    change(&g, "a", "old");
+    fs::remove_file(g.root.join("a")).unwrap();
+    fs::create_dir(g.root.join("a")).unwrap();
+    write(&g, "a/other", "new");
+    let s = g.status().unwrap();
+    for f in &s.work {
+        assert!(
+            g.execute(
+                &s.head,
+                &Action::Stage {
+                    file: Some(f.clone()),
+                    add: true
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            g.execute(
+                &s.head,
+                &Action::StageMany {
+                    files: vec![f.clone()],
+                    add: true
+                }
+            )
+            .is_err()
+        );
+    }
+    assert!(g.status().unwrap().staged.is_empty());
+    act(
+        &g,
+        Action::StageMany {
+            files: s.work,
+            add: true,
+        },
+    );
+    let s = g.status().unwrap();
+    assert_eq!(s.staged.len(), 2);
+    for f in &s.staged {
+        assert!(
+            g.execute(
+                &s.head,
+                &Action::Stage {
+                    file: Some(f.clone()),
+                    add: false
+                }
+            )
+            .is_err()
+        );
+    }
+    assert_eq!(g.status().unwrap().index, s.index);
+    act(
+        &g,
+        Action::StageMany {
+            files: s.staged,
+            add: false,
+        },
+    );
+    assert!(g.status().unwrap().staged.is_empty());
+}
+
+#[test]
+fn commit_with_large_summary_is_reported_as_success() {
+    use std::fmt::Write;
+    let tmp = Fixture::new();
+    let g = tmp.repo();
+    let hash = String::from_utf8(
+        g.run(&["hash-object", "-w", "--stdin"], Some(b"x"), 128, false)
+            .unwrap(),
+    )
+    .unwrap();
+    let mut input = String::new();
+    for i in 0..12_000 {
+        writeln!(input,"100644 {}\tAssets/Characters/Animations/VeryLongNameForTesting/AnimationClip_{i:06}.prefab.meta",hash.trim()).unwrap();
+    }
+    g.run(
+        &["update-index", "--index-info"],
+        Some(input.as_bytes()),
+        1024,
+        false,
+    )
+    .unwrap();
+    commit(&g, "bulk");
+    assert_eq!(g.text(&["log", "-1", "--format=%s"]).unwrap(), "bulk");
+    assert!(g.status().unwrap().staged.is_empty());
+}
+
+#[test]
+fn preview_checks_both_versions_including_deleted_files() {
+    let t = Fixture::new();
+    let g = t.repo();
+    let name = "大 文件 [1].txt";
+    let check = |source, file: &File| {
+        let p = g.patch(&source, file).unwrap();
+        assert!(p.note.contains("8 MiB"), "{}", p.note);
+        assert!(p.lines.is_empty());
+    };
+    fs::write(g.root.join(name), vec![b'a'; 8 * 1024 * 1024 + 1]).unwrap();
+    check(Source::Work, &g.status().unwrap().work[0]);
+    stage(&g, true);
+    check(Source::Index, &g.status().unwrap().staged[0]);
+    commit(&g, "big");
+    let first = g.status().unwrap().head.oid;
+    check(
+        Source::History {
+            oid: first.clone(),
+            parent: None,
+        },
+        &g.files(&first, None).unwrap()[0],
+    );
+    write(&g, name, "tiny");
+    check(Source::Work, &g.status().unwrap().work[0]);
+    fs::remove_file(g.root.join(name)).unwrap();
+    check(Source::Work, &g.status().unwrap().work[0]);
+    stage(&g, true);
+    check(Source::Index, &g.status().unwrap().staged[0]);
+    commit(&g, "delete");
+    let last = g.status().unwrap().head.oid;
+    check(
+        Source::History {
+            oid: last.clone(),
+            parent: Some(first.clone()),
+        },
+        &g.files(&last, Some(&first)).unwrap()[0],
+    );
+}
+
+#[test]
+fn summary_counts_each_path_once_and_budget_never_installs_partial_results() {
+    let t = Fixture::new();
+    let g = t.repo();
+    change(&g, "original", "initial\n");
+    g.read(&["mv", "original", "renamed"]).unwrap();
+    write(&g, "renamed", "edited after staging\n");
+    write(&g, "additional", "new");
+    let s = g.summary().unwrap();
+    assert_eq!((s.changes, s.untracked), (1, 1));
+    assert_eq!(s, StatusSummary::from_status(&g.status().unwrap()));
+    assert_eq!(
+        g.load_bounded(|_| Scope::default(), 128).unwrap_err(),
+        PRELOAD_FULL
+    );
+    let repo = g.load(Scope::default()).unwrap();
+    assert_eq!(repo.status.work.len(), 2);
+    assert_eq!(repo.status.staged.len(), 1);
+    assert!(repo.log[0].matches("测试 initial", &mut String::new()));
+}
+
+#[test]
+fn cached_sizes_follow_the_index_head_and_live_worktree() {
+    let tmp = Fixture::new();
+    let g = tmp.repo();
+    let name = "目录 [1].txt";
+    change(&g, name, "first\n");
+    let base = g.text(&["rev-parse", "HEAD"]).unwrap();
+    write(&g, name, "second\n");
+    let file = g.load(Scope::default()).unwrap().status.work[0].clone();
+    let patch = |source| g.patch(&source, &file).unwrap();
+    assert_eq!(patch(Source::Work).adds, 1);
+    write(&g, name, "second\nthird\n");
+    assert_eq!(patch(Source::Work).adds, 2);
+
+    // A rewritten index can have the same byte length but point to a
+    // completely different blob. The live worktree is small in both cases.
+    fs::File::create(g.root.join(name))
+        .unwrap()
+        .set_len(9 * 1024 * 1024)
+        .unwrap();
+    g.read(&["add", "--", name]).unwrap();
+    write(&g, name, "short\n");
+    assert!(patch(Source::Work).note.contains("8 MiB"));
+    commit(&g, "large");
+    let large = g.text(&["rev-parse", "HEAD"]).unwrap();
+    g.read(&["add", "--", name]).unwrap();
+    write(&g, name, "latest\n");
+    assert_eq!(patch(Source::Work).adds, 1);
+    assert!(patch(Source::Index).note.contains("8 MiB"));
+
+    // Move only the branch ref. Neither the index nor the worktree changes.
+    g.read(&["update-ref", "refs/heads/main", &base, &large])
+        .unwrap();
+    assert_eq!(patch(Source::Index).adds, 1);
+    g.read(&["update-ref", "refs/heads/main", &large, &base])
+        .unwrap();
+    assert!(patch(Source::Index).note.contains("8 MiB"));
+    g.read(&["pack-refs", "--all"]).unwrap();
+    assert!(patch(Source::Index).note.contains("8 MiB"));
+}
+
+#[test]
+fn preview_sizes_do_not_cross_repository_boundaries() {
+    let tmp = Fixture::new();
+    let a = tmp.repo();
+    let b = tmp.init("other");
+    for g in [&a, &b] {
+        write(g, "same.txt", "tracked\n");
+        g.read(&["add", "same.txt"]).unwrap();
+        write(g, "same.txt", "work\n");
+    }
+    let f = a.status().unwrap().work.remove(0);
+    assert_eq!(a.patch(&Source::Work, &f).unwrap().adds, 1);
+    fs::File::create(b.root.join("same.txt"))
+        .unwrap()
+        .set_len(9 * 1024 * 1024)
+        .unwrap();
+    b.read(&["add", "same.txt"]).unwrap();
+    write(&b, "same.txt", "work\n");
+    assert!(b.patch(&Source::Work, &f).unwrap().note.contains("8 MiB"));
+    assert_eq!(a.patch(&Source::Work, &f).unwrap().adds, 1);
+}
+
+#[test]
+fn cold_previews_check_packed_versions_and_unfamiliar_indexes() {
+    let tmp = Fixture::new();
+    let g = tmp.repo();
+    let name = "版本 [1].txt";
+    write(&g, name, "base\n");
+    g.read(&["add", "--", name]).unwrap();
+    g.read(&["commit", "-qm", "base"]).unwrap();
+    let parent = g.text(&["rev-parse", "HEAD"]).unwrap();
+    fs::File::create(g.root.join(name))
+        .unwrap()
+        .set_len(8 * 1024 * 1024 + 1)
+        .unwrap();
+    g.read(&["add", "--", name]).unwrap();
+    g.read(&["commit", "-qm", "large"]).unwrap();
+    let oid = g.text(&["rev-parse", "HEAD"]).unwrap();
+    g.read(&["repack", "-ad"]).unwrap();
+    g.read(&["prune-packed"]).unwrap();
+    write(&g, name, "tiny\n");
+    let f = File {
+        path: name.into(),
+        old: None,
+        code: 'M',
+    };
+    assert!(g.patch(&Source::Work, &f).unwrap().note.contains("8 MiB"));
+    g.read(&["update-index", "--index-version", "4"]).unwrap();
+    assert!(g.patch(&Source::Work, &f).unwrap().note.contains("8 MiB"));
+    g.read(&["add", "--", name]).unwrap();
+    let s = g.status().unwrap();
+    assert!(
+        g.patch(&Source::Index, &s.staged[0])
+            .unwrap()
+            .note
+            .contains("8 MiB")
+    );
+    let files = g.files(&oid, Some(&parent)).unwrap();
+    let src = Source::History {
+        oid,
+        parent: Some(parent),
+    };
+    assert!(g.patch(&src, &files[0]).unwrap().note.contains("8 MiB"));
+    write(&g, name, "new\n");
+    assert_eq!(g.patch(&Source::Work, &f).unwrap().adds, 1);
+}
+
+#[test]
+fn loading_a_subdirectory_keeps_root_paths_and_stash_history() {
+    let tmp = Fixture::new();
+    let g = tmp.repo();
+    let sub = g.root.join("sub");
+    fs::create_dir(&sub).unwrap();
+    change(&g, "sub/name", "initial\n");
+    write(&g, "sub/name", "stash me\n");
+    g.read(&["stash", "push", "-qm", "saved"]).unwrap();
+    write(&g, "sub/name", "current\n");
+    let repo = Git::new(sub).load(Scope::default()).unwrap();
+    assert_eq!(
+        repo.root.canonicalize().unwrap(),
+        g.root.canonicalize().unwrap()
+    );
+    assert_eq!(repo.status.work[0].path, "sub/name");
+    assert!(
+        repo.refs
+            .iter()
+            .any(|r| r.group == 3 && r.name.contains("saved"))
+    );
+    assert_eq!(repo.recent_messages, ["initial"]);
+    assert_eq!(
+        g.patch(&Source::Work, &repo.status.work[0]).unwrap().adds,
+        1
+    );
+}
+
+#[test]
+fn replacement_refs_bypass_cached_object_sizes_even_after_packing() {
+    let tmp = Fixture::new();
+    let g = tmp.repo();
+    change(&g, "name", "small\n");
+    write(&g, "name", "edited\n");
+    let f = g.status().unwrap().work.remove(0);
+    assert_eq!(g.patch(&Source::Work, &f).unwrap().adds, 1);
+    let old = g.text(&["rev-parse", ":0:name"]).unwrap();
+    fs::File::create(g.root.join("large"))
+        .unwrap()
+        .set_len(9 * 1024 * 1024)
+        .unwrap();
+    let large = g.text(&["hash-object", "-w", "large"]).unwrap();
+    g.read(&["replace", &old, &large]).unwrap();
+    assert!(g.patch(&Source::Work, &f).unwrap().note.contains("8 MiB"));
+    g.read(&["pack-refs", "--all"]).unwrap();
+    assert!(g.patch(&Source::Work, &f).unwrap().note.contains("8 MiB"));
+    g.read(&["replace", "-d", &old]).unwrap();
+    assert_eq!(g.patch(&Source::Work, &f).unwrap().adds, 1);
 }

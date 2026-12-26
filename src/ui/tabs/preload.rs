@@ -104,6 +104,12 @@ impl Tabs {
         }
         // A full load already parallelizes independent Git commands. Only one
         // additional repository may be read in the background at a time.
+        let remaining = (current.settings.preload_mib * 1024 * 1024)
+            .saturating_sub(self.other.iter().map(|s| s.preload_bytes).sum::<usize>());
+        if remaining < 4096 {
+            self.preload.scheduled = false;
+            return;
+        }
         while let Some(root) = pending.pop_front() {
             if self
                 .other
@@ -115,7 +121,7 @@ impl Tabs {
                         root,
                         scope: current.settings.scope(),
                         preview: None,
-                        preload: true,
+                        preload_budget: Some(remaining),
                     },
                     ui,
                     current.settings.clone(),
@@ -127,21 +133,28 @@ impl Tabs {
     }
 }
 
-// Approximate the retained data, including the file order/search indices,
-// strings and patch backing storage. Compute this on the worker, not in a frame.
+pub(super) fn file_bytes(file: &File) -> usize {
+    128 + file.path.capacity() + file.old.as_ref().map_or(0, String::capacity)
+}
+
+// Include spare capacity, search indices and the backing storage for hunks.
+// Large lists are only measured on preload workers.
 pub(super) fn estimate_bytes(repo: &Repo, patch: &Patch) -> usize {
     let status = &repo.status;
     let files = status
         .work
         .iter()
         .chain(&status.staged)
-        .map(|f| 128 + f.path.len() + f.old.as_ref().map_or(0, String::len))
+        .map(file_bytes)
         .sum::<usize>();
-    let index = status
-        .index
-        .iter()
-        .map(|(a, b, c)| 96 + a.len() + b.len() + c.len())
-        .sum::<usize>();
+    fn spare_bytes<T>(v: &Vec<T>) -> usize {
+        (v.capacity() - v.len()) * size_of::<T>()
+    }
+    let spare = spare_bytes(&status.work)
+        + spare_bytes(&status.staged)
+        + spare_bytes(&repo.log)
+        + spare_bytes(&patch.lines);
+    let index = status.index.capacity();
     let refs = repo
         .refs
         .iter()
@@ -153,7 +166,6 @@ pub(super) fn estimate_bytes(repo: &Repo, patch: &Patch) -> usize {
         .map(|c| {
             512 + c.oid.len()
                 + c.subject.len()
-                + c.search.len()
                 + c.author.len()
                 + c.parents.len() * 80
                 + c.graph.edges.len() * 24
@@ -165,5 +177,5 @@ pub(super) fn estimate_bytes(repo: &Repo, patch: &Patch) -> usize {
         .iter()
         .map(|l| 128 + l.text.len() * 2)
         .sum::<usize>();
-    4096 + files + index + refs + history + messages + diff
+    4096 + spare + files + index + refs + history + messages + diff
 }

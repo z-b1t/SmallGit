@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="624" height="624" viewBox="0 0 624 624">
+  <title>GitTools</title>
+  <defs>
+    <linearGradient id="top" gradientUnits="userSpaceOnUse" x1="88" y1="319" x2="402" y2="79">
+      <stop stop-color="#003cff"/>
+      <stop offset=".46" stop-color="#0664ff"/>
+      <stop offset="1" stop-color="#21baff"/>
+    </linearGradient>
+    <linearGradient id="tip" gradientUnits="userSpaceOnUse" x1="354" y1="137" x2="503" y2="259">
+      <stop stop-color="#0068e9"/>
+      <stop offset="1" stop-color="#14baff"/>
+    </linearGradient>
+    <linearGradient id="loop" gradientUnits="userSpaceOnUse" x1="262" y1="225" x2="145" y2="504">
+      <stop stop-color="#040c97"/>
+      <stop offset=".48" stop-color="#122ee6"/>
+      <stop offset="1" stop-color="#2448ff"/>
+    </linearGradient>
+    <linearGradient id="fold" gradientUnits="userSpaceOnUse" x1="271" y1="513" x2="392" y2="345">
+      <stop stop-color="#173dff" stop-opacity="0"/>
+      <stop offset=".45" stop-color="#0b21c4" stop-opacity=".6"/>
+      <stop offset="1" stop-color="#050876"/>
+    </linearGradient>
+    <linearGradient id="bar" gradientUnits="userSpaceOnUse" x1="324" y1="310" x2="541" y2="428">
+      <stop stop-color="#0de2f5"/>
+      <stop offset="1" stop-color="#00aaff"/>
+    </linearGradient>
+    <path id="lower" d="M72 305 217 255Q190 274 190 306V361Q190 393 215 406L289 444Q312 456 336 442L420 393H540V435Q532 456 511 471L392 545Q315 593 235 547L143 494Q72 453 72 374Z"/>
+  </defs>
+  <rect x="1" y="1" width="622" height="622" rx="155" fill="white" stroke="#e5ebf3" stroke-width="2"/>
+  <use href="#lower" fill="url(#loop)"/>
+  <use href="#lower" fill="url(#fold)"/>
+  <path fill="url(#tip)" d="M285 163 431 111 495 148C533 170 547 214 521 247Q490 284 437 257L337 204Q314 190 295 203Z"/>
+  <path fill="url(#top)" d="M72 376V277Q72 196 142 149L234 89Q310 39 391 86L495 148C451 122 410 129 369 153L213 258 141 307Q72 354 72 376Z"/>
+  <path fill="url(#bar)" d="M353 298H482Q555 298 555 370V391Q555 444 511 471C551 439 531 399 480 399H353C279 399 279 298 353 298Z"/>
+</svg>

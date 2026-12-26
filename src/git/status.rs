@@ -1,4 +1,8 @@
-use super::{Git, Result};
+use super::{Git, Result, blob::preview::Hints};
+use std::{
+    io::{BufRead, BufReader, Read},
+    sync::Arc,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct File {
@@ -56,17 +60,73 @@ pub struct Status {
     pub staged: Vec<File>,
     pub work: Vec<File>,
     pub conflicts: usize,
+    pub changes: usize,
+    pub untracked: usize,
     // Include index object IDs, not just names, in the commit preflight check.
-    pub index: Vec<(String, String, String)>,
+    pub index: Arc<Vec<u8>>,
 }
 
-fn parse(bytes: &[u8]) -> Result<Status> {
-    let raw =
-        std::str::from_utf8(bytes).map_err(|_| "仓库包含无法以 UTF-8 表示的路径，已停止操作")?;
-    let mut records = raw.split_terminator('\0');
+#[derive(Debug, PartialEq, Eq)]
+pub struct StatusSummary {
+    pub branch: String,
+    pub detached: bool,
+    pub changes: usize,
+    pub untracked: usize,
+    pub ahead: usize,
+    pub behind: usize,
+}
+impl StatusSummary {
+    pub fn from_status(status: &Status) -> Self {
+        Self {
+            branch: status.head.label(),
+            detached: status.head.branch.is_empty(),
+            changes: status.changes,
+            untracked: status.untracked,
+            ahead: status.ahead,
+            behind: status.behind,
+        }
+    }
+}
+
+const BAD: &str = "无法解析 Git 文件状态";
+const ENCODING: &str = "仓库包含无法以 UTF-8 表示的路径，已停止操作";
+
+// Consume only complete NUL-terminated records. Bound a single malformed
+// field without imposing the generic command limit on the whole repository.
+pub(super) fn record(reader: &mut impl BufRead, buf: &mut Vec<u8>) -> Result<bool> {
+    buf.clear();
+    let n = reader
+        .take(1024 * 1024)
+        .read_until(0, buf)
+        .map_err(|e| e.to_string())?;
+    if n == 0 {
+        return Ok(false);
+    }
+    if buf.pop() != Some(0) {
+        return Err(BAD.into());
+    }
+    Ok(true)
+}
+
+fn parse(
+    mut reader: impl BufRead,
+    budget: usize,
+    summary_only: bool,
+    hints: &mut Hints,
+) -> Result<Status> {
     let mut s = Status::default();
-    let bad = "无法解析 Git 文件状态";
-    while let Some(line) = records.next() {
+    let mut buf = Vec::new();
+    let mut old_path = Vec::new();
+    let mut index = Vec::new();
+    let mut bytes = 0;
+    while record(&mut reader, &mut buf)? {
+        let line = std::str::from_utf8(&buf).map_err(|_| ENCODING)?;
+        // Budget foreground and background reads separately. Never install
+        // a partial snapshot or use incomplete data for a write preflight.
+        bytes += buf.len() + 128;
+        if bytes > budget {
+            return Err(super::PRELOAD_FULL.into());
+        }
         if let Some(value) = line.strip_prefix("# branch.head ") {
             if value != "(detached)" {
                 s.head.branch = value.into();
@@ -83,6 +143,10 @@ fn parse(bytes: &[u8]) -> Result<Status> {
                 s.behind = b.parse().unwrap_or(0);
             }
         } else if let Some(path) = line.strip_prefix("? ") {
+            s.untracked += 1;
+            if summary_only {
+                continue;
+            }
             s.work.push(File {
                 code: '?',
                 path: path.into(),
@@ -95,16 +159,26 @@ fn parse(bytes: &[u8]) -> Result<Status> {
                 b'2' => 10,
                 _ => 11,
             };
-            let fields: Vec<_> = line.splitn(count, ' ').collect();
-            if fields.len() != count || fields[1].len() != 2 {
-                return Err(bad.into());
+            let mut fields = [""; 11];
+            let mut parts = line.splitn(count, ' ');
+            for slot in &mut fields[..count] {
+                *slot = parts.next().ok_or(BAD)?;
             }
             let path = fields[count - 1];
             let old = if kind == b'2' {
-                Some(records.next().ok_or(bad)?.to_owned())
+                if !record(&mut reader, &mut old_path)? {
+                    return Err(BAD.into());
+                }
+                bytes += old_path.len();
+                Some(std::str::from_utf8(&old_path).map_err(|_| ENCODING)?)
             } else {
                 None
             };
+            // Porcelain v2 emits one record even if both sides changed.
+            s.changes += 1;
+            if summary_only {
+                continue;
+            }
             if kind == b'u' {
                 s.conflicts += 1;
                 s.work.push(File {
@@ -114,39 +188,110 @@ fn parse(bytes: &[u8]) -> Result<Status> {
                 });
                 continue;
             }
-            let [x, y]: [u8; 2] = fields[1].as_bytes().try_into().map_err(|_| bad)?;
+            let [x, y]: [u8; 2] = fields[1].as_bytes().try_into().map_err(|_| BAD)?;
+            if x != b'.' {
+                // The index snapshot retains another path plus mode and OID.
+                bytes += path.len() + fields[4].len() + fields[7].len() + 3;
+                if y != b'.' {
+                    bytes += 128 + path.len();
+                }
+            }
+            if bytes > budget {
+                return Err(super::PRELOAD_FULL.into());
+            }
+            // In ordinary porcelain-v2 records hH and hI are full object IDs.
+            if budget == usize::MAX && !hints.full() {
+                if matches!(fields[4], "100644" | "100755") {
+                    hints.index(
+                        if y == b'R' { old.unwrap_or(path) } else { path },
+                        fields[7],
+                    );
+                }
+                if x != b'.' && matches!(fields[3], "100644" | "100755") {
+                    hints.commit(&s.head.oid, old.unwrap_or(path), fields[6]);
+                }
+            }
             if x != b'.' {
                 s.staged.push(File {
                     code: x as char,
                     path: path.into(),
-                    old: old.clone().filter(|_| matches!(x, b'R' | b'C')),
+                    old: old.filter(|_| matches!(x, b'R' | b'C')).map(str::to_owned),
                 });
-                s.index
-                    .push((path.into(), fields[4].into(), fields[7].into()));
+                // Compact, exact snapshot. Fields cannot contain NUL. Sharing
+                // the immutable bytes avoids cloning every path on submit.
+                for field in [path, fields[4], fields[7]] {
+                    index.extend_from_slice(field.as_bytes());
+                    index.push(0);
+                }
             }
             if y != b'.' {
                 s.work.push(File {
                     code: y as char,
                     path: path.into(),
-                    old: old.filter(|_| matches!(y, b'R' | b'C')),
+                    old: old.filter(|_| matches!(y, b'R' | b'C')).map(str::to_owned),
                 });
             }
         } else if !line.starts_with('#') && !line.starts_with('!') {
-            return Err(bad.into());
+            return Err(BAD.into());
         }
     }
+    // A list just past a power of two may otherwise retain almost an
+    // entire extra snapshot when the repository stays open.
+    for files in [&mut s.work, &mut s.staged] {
+        if files.capacity() - files.len() > 2048 {
+            files.shrink_to_fit();
+        }
+    }
+    index.shrink_to_fit();
+    s.index = Arc::new(index);
     Ok(s)
 }
 impl Git {
     pub fn status(&self) -> Result<Status> {
-        let mut status = parse(&self.read(&[
-            "status",
-            "--porcelain=v2",
-            "--branch",
-            "--untracked-files=all",
-            "--renames",
-            "-z",
-        ])?)?;
+        self.status_with_budget(usize::MAX)
+    }
+
+    pub(super) fn status_with_budget(&self, budget: usize) -> Result<Status> {
+        let mut status = self.scan_status(budget, false)?;
+        self.read_markers(&mut status.head)?;
+        Ok(status)
+    }
+
+    pub fn summary(&self) -> Result<StatusSummary> {
+        self.scan_status(usize::MAX, true)
+            .map(|s| StatusSummary::from_status(&s))
+    }
+
+    fn scan_status(&self, budget: usize, summary_only: bool) -> Result<Status> {
+        let mut hints = if !summary_only && budget == usize::MAX {
+            Hints::status(self)
+        } else {
+            Hints::default()
+        };
+        let (status, hints) = self.stream(
+            &[
+                "status",
+                "--porcelain=v2",
+                "--branch",
+                "--untracked-files=all",
+                "--renames",
+                "-z",
+            ],
+            move |pipe| {
+                let status = parse(
+                    BufReader::with_capacity(64 * 1024, pipe),
+                    budget,
+                    summary_only,
+                    &mut hints,
+                )?;
+                Ok((status, hints))
+            },
+        )?;
+        hints.install(self);
+        Ok(status)
+    }
+
+    pub(super) fn read_markers(&self, head: &mut Head) -> Result<()> {
         // Linked worktrees have their own MERGE_HEAD outside the checkout.
         let dir = self.root.join(".git");
         let path = if dir.is_dir() {
@@ -156,49 +301,102 @@ impl Git {
                 .join(self.text(&["rev-parse", "--git-path", "MERGE_HEAD"])?)
         };
         if let Some(git_dir) = path.parent() {
-            status.head.rebasing = git_dir.join("rebase-merge").is_dir()
+            head.rebasing = git_dir.join("rebase-merge").is_dir()
                 || git_dir.join("rebase-apply/rebasing").is_file();
         }
-        status.head.merge = match std::fs::read_to_string(path) {
+        head.merge = match std::fs::read_to_string(path) {
             Ok(oid) => Some(oid.trim().to_owned()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(format!("读取合并状态失败。{e}")),
         };
-        Ok(status)
+        Ok(())
     }
     pub fn files(&self, oid: &str, parent: Option<&str>) -> Result<Vec<File>> {
+        // Full IDs cost about 96 extra bytes per changed path. Use the index
+        // length as a cheap estimate of repository scale, never as a limit
+        // on how many changes can be returned.
+        let with_ids = self.settings.git_path.is_empty()
+            && oid.len() == 40
+            && self
+                .root
+                .join(".git/index")
+                .metadata()
+                .is_ok_and(|m| m.len() <= 2 * 1024 * 1024);
         let mut args = vec![
             "diff-tree",
             "--no-commit-id",
             "--root",
             "-r",
-            "--name-status",
             "-z",
             "-M",
             "--no-ext-diff",
             "--no-textconv",
         ];
+        if with_ids {
+            args.extend(["--raw", "--no-abbrev"]);
+        } else {
+            args.push("--name-status");
+        }
         args.extend(parent);
         args.extend([oid, "--"]);
-        let raw = self.read(&args)?;
-        let mut parts = std::str::from_utf8(&raw)
-            .map_err(|_| "历史文件名不是 UTF-8")?
-            .split_terminator('\0');
-        let mut files = Vec::new();
-        let bad = "无法读取提交的文件列表";
-        while let Some(status) = parts.next() {
-            let code = status.chars().next().ok_or(bad)?;
-            let old = if matches!(code, 'R' | 'C') {
-                Some(parts.next().ok_or(bad)?.to_owned())
-            } else {
-                None
-            };
-            files.push(File {
-                code,
-                path: parts.next().ok_or(bad)?.into(),
-                old,
-            });
-        }
+        let commit = oid.to_owned();
+        let base = parent.map(str::to_owned);
+        let (files, hints) = self.stream(&args, move |pipe| {
+            let mut hints = Hints::default();
+            let mut reader = BufReader::with_capacity(64 * 1024, pipe);
+            let mut buf = Vec::new();
+            let mut files = Vec::new();
+            let mut header = Vec::new();
+            while record(&mut reader, &mut header)? {
+                let (meta, status) = if with_ids {
+                    let raw = std::str::from_utf8(&header).map_err(|_| BAD)?;
+                    let (meta, status) = raw.rsplit_once(' ').ok_or(BAD)?;
+                    (Some(meta), status.as_bytes())
+                } else {
+                    (None, header.as_slice())
+                };
+                let code = char::from(*status.first().ok_or(BAD)?);
+                let mut path = || {
+                    if !record(&mut reader, &mut buf)? {
+                        return Err(BAD.to_owned());
+                    }
+                    Ok(std::str::from_utf8(&buf).map_err(|_| ENCODING)?.to_owned())
+                };
+                let old = matches!(code, 'R' | 'C').then(&mut path).transpose()?;
+                let path = path()?;
+                if let Some(meta) = meta
+                    && !hints.full()
+                {
+                    // --raw -z leaves both paths unquoted, including renames.
+                    let mut fields = meta.split(' ');
+                    let before = fields.nth(2).ok_or(BAD)?;
+                    let after = fields.next().ok_or(BAD)?;
+                    if let Some(parent) = &base {
+                        hints.commit(parent, old.as_deref().unwrap_or(&path), before);
+                    }
+                    hints.commit(&commit, &path, after);
+                }
+                files.push(File { code, path, old });
+            }
+            Ok((files, hints))
+        })?;
+        hints.install(self);
         Ok(files)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn partial_records_and_missing_rename_sources_are_rejected() {
+        for data in [
+            b"? ok\0? partial".as_slice(),
+            b"2 R. N... 100644 100644 100644 a b R100 new\0",
+            b"? \xff\0",
+        ] {
+            assert!(parse(data, usize::MAX, false, &mut Hints::default()).is_err());
+        }
+        assert!(parse(b"? a\0? b\0".as_slice(), 180, false, &mut Hints::default()).is_err());
     }
 }

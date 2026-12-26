@@ -4,7 +4,7 @@ fn window(root: Option<PathBuf>) -> WindowTest {
     let mut w = WindowTest {
         app: Desktop::new(root),
         ctx: Context::new(theme()),
-        screen: Offscreen::new(1400., 860. + TITLE_HEIGHT as f32, 1.).unwrap(),
+        screen: Offscreen::new(1400., 860., 1.).unwrap(),
     };
     w.wait();
     w
@@ -33,7 +33,7 @@ fn quick_open_selects_existing_tab_and_reopens_closed_project() {
     assert!(!w.app.tabs.library.visible);
     assert_eq!(w.app.state.draft, "原始草稿");
     assert_eq!(w.app.state.repo.name(), "TapTap");
-    w.click(397., 46. + TITLE_HEIGHT as f32);
+    w.click(397., 46.);
     assert_eq!(w.app.tabs.library.recent().count(), 2);
     w.ctx.input.shortcuts.push(Shortcut::command('p'));
     w.wait();
@@ -41,7 +41,7 @@ fn quick_open_selects_existing_tab_and_reopens_closed_project() {
     w.ctx.input.text.push_str("游戏");
     w.settle();
     w.screenshot("library-filtered");
-    w.click(1230., 177. + TITLE_HEIGHT as f32);
+    w.click(1230., 177.);
     assert_eq!(w.app.state.repo.name(), "游戏项目");
     assert!(w.app.state.draft.is_empty());
     assert!(!w.app.tabs.library.visible);
@@ -103,7 +103,7 @@ fn removing_a_closed_project_keeps_the_repository() {
     w.frame();
     w.click_control(Role::Button, "本地仓库");
     w.settle();
-    w.context(1200., 142. + TITLE_HEIGHT as f32);
+    w.context(1200., 142.);
     w.click_control(Role::MenuItem, "从列表移除");
     assert!(w.app.tabs.library.is_empty());
     assert!(library::Library::load(Some(storage)).is_empty());

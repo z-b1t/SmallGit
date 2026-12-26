@@ -232,3 +232,33 @@ fn abort_conflict_and_finish_merge_with_ours() {
     assert!(g.status().unwrap().clean());
     assert_eq!(g.load(Scope::default()).unwrap().log[0].parents.len(), 2);
 }
+
+#[test]
+fn switch_paths_preserve_ignored_local_files() {
+    let tmp = Fixture::new();
+    let g = tmp.repo();
+    change(&g, "config.local", "tracked");
+    change(&g, ".gitignore", "config.local\n");
+    let target = reference(&g, "refs/heads/main");
+    switch(&g, "other", true);
+    g.read(&["rm", "config.local"]).unwrap();
+    commit(&g, "delete");
+    write(&g, "config.local", "private");
+    let s = g.status().unwrap();
+    assert!(s.clean());
+    for action in [
+        Action::Switch {
+            branch: "main".into(),
+            create: false,
+        },
+        Action::BranchAt {
+            branch: "from-main".into(),
+            oid: target.oid.clone(),
+        },
+        Action::Checkout(target),
+    ] {
+        assert!(g.execute(&s.head, &action).is_err());
+        assert_eq!(fs::read(g.root.join("config.local")).unwrap(), b"private");
+        assert_eq!(g.status().unwrap().head, s.head);
+    }
+}

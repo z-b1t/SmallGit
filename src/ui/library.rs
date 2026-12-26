@@ -24,33 +24,7 @@ pub fn same_path(a: &Path, b: &Path) -> bool {
                 .all(|(x, y)| x.as_os_str().eq_ignore_ascii_case(y.as_os_str())))
 }
 
-struct Summary {
-    branch: String,
-    detached: bool,
-    changes: usize,
-    untracked: usize,
-    ahead: usize,
-    behind: usize,
-}
-impl Summary {
-    fn from_status(status: &git::Status) -> Self {
-        let tracked = status
-            .work
-            .iter()
-            .chain(&status.staged)
-            .filter(|f| f.code != '?')
-            .map(|f| &f.path)
-            .collect::<HashSet<_>>();
-        Self {
-            branch: status.head.label(),
-            detached: status.head.branch.is_empty(),
-            changes: tracked.len(),
-            untracked: status.work.iter().filter(|f| f.code == '?').count(),
-            ahead: status.ahead,
-            behind: status.behind,
-        }
-    }
-}
+use git::StatusSummary as Summary;
 
 struct Entry {
     root: PathBuf,
@@ -380,7 +354,7 @@ impl Library {
                     cancel,
                 };
                 let summary = if path.join(".git").exists() {
-                    git.status().ok().map(|s| Summary::from_status(&s))
+                    git.summary().ok()
                 } else {
                     None
                 };

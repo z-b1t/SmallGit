@@ -13,13 +13,17 @@ mod tabs;
 #[path = "../../tests/ui/mod.rs"]
 mod tests;
 
-use cpui::{App, Color, IconName as I, Key, Options, Shortcut, Theme, Ui};
+use cpui::{App, Bitmap, Color, IconName as I, Key, Options, Shortcut, Theme, Ui};
 use gittools::git::{self, Action, File, Git, Network, Patch, Repo, Scope, Source};
 use gittools::settings::Settings;
 use state::{Focus, Job, State};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use tabs::Tabs;
+
+static APP_ICON: LazyLock<Bitmap> = LazyLock::new(|| {
+    Bitmap::from_png(include_bytes!("../../assets/gittools.png")).expect("无法解码 GitTools 图标")
+});
 
 const WHITE: Color = Color::hex(0xffffff);
 const PANEL: Color = Color::hex(0xf5f7fa);
@@ -33,7 +37,9 @@ const TEAL: Color = Color::hex(0x008369);
 const VIOLET: Color = Color::hex(0x7653c9);
 const RED: Color = Color::hex(0xbf3942);
 const HEADER: Color = Color::hex(0x0b489f);
-const TITLE_HEIGHT: u32 = if cfg!(windows) { 30 } else { 0 };
+const MENU_HEIGHT: u32 = 32;
+const TAB_HEIGHT: u32 = 30;
+const TOOLBAR_HEIGHT: u32 = 58;
 const HISTORY_MIN_HEIGHT: f32 = 200.;
 const SPLITTER: f32 = 5.;
 const REFRESH_KEY: &str = if cfg!(target_os = "macos") {
@@ -46,6 +52,8 @@ struct Desktop {
     preferences: preferences::Panel,
     fetch: fetch::AutoFetch,
     focused: bool,
+    pending_exit: bool,
+    save_error: Option<String>,
     pending_open: Option<PathBuf>,
     tabs: Tabs,
     state: State,
@@ -66,6 +74,8 @@ impl Desktop {
             preferences,
             fetch: fetch::AutoFetch::default(),
             focused: false,
+            pending_exit: false,
+            save_error: None,
             pending_open: path,
             tabs,
             state,
@@ -119,7 +129,12 @@ fn branch_line<'u, 'a>(
 
 impl App for Desktop {
     fn ui(&mut self, ui: &mut Ui<'_>) {
-        ui.set_toast_position(cpui::ToastPosition::TopCenter);
+        // Keep notifications clear of the draggable menu, tabs and bottom controls.
+        ui.set_toast_position(cpui::ToastPosition::BottomCenter);
+        ui.set_toast_insets(cpui::Edges {
+            bottom: 32.,
+            ..Default::default()
+        });
         let s = &mut self.state;
         self.tabs.poll_validation(ui, s);
         s.poll(ui, &mut self.tabs);
@@ -136,7 +151,11 @@ impl App for Desktop {
             }
         }
         let focused = ui.window_focused();
+        if std::mem::take(&mut self.pending_exit) {
+            ui.open_dialog("exit");
+        }
         let modal = [
+            "exit",
             "settings",
             "open-path",
             "error",
@@ -201,13 +220,12 @@ impl App for Desktop {
             "GitTools".to_owned()
         };
         ui.set_title(&title);
-        #[cfg(windows)]
-        chrome::title_bar(ui, s);
+        chrome::menu_bar(ui, s, &mut self.tabs);
         // Only the tab strip stays interactive during a read-only tab switch.
         let switching = s.tab_target().is_some();
         let locked = s.locked() && !switching;
         ui.column().fill().disabled(locked).children(|ui| {
-            chrome::top(ui, s, &mut self.tabs);
+            chrome::toolbar(ui, s, &mut self.tabs);
             if s.restoring() {
                 ui.spacer();
                 return;
@@ -271,7 +289,7 @@ impl App for Desktop {
             });
             if !docked && self.tabs.library.visible {
                 let (w, h) = ui.window_size();
-                let y = TITLE_HEIGHT as f32 + if s.ready() { 62. } else { 32. };
+                let y = (MENU_HEIGHT + if s.ready() { TAB_HEIGHT } else { 0 }) as f32;
                 let x = w - library::WIDTH;
                 if ui.input().pressed
                     && ui.input().pointer.is_some_and(|(px, py)| px < x && py >= y)
@@ -301,14 +319,48 @@ impl App for Desktop {
             chrome::progress(ui, s);
         }
         self.tabs.preload(ui, s);
+        ui.dialog("exit").title("退出 GitTools").children(|ui| {
+            let count = self.tabs.drafts(s);
+            if count > 0 {
+                ui.text(format_args!(
+                    "有 {count} 个仓库的提交说明草稿尚未保存，退出后将丢失。工作区文件会保留。"
+                ))
+                .w_fill();
+            }
+            if let Some(error) = &self.save_error {
+                ui.text(format_args!("无法保存标签记录。{error}"))
+                    .text_color(RED)
+                    .w_fill();
+            }
+            if dialogs::buttons(ui, "exit", "仍然退出", s.writing()) {
+                if self.save_error.is_some() {
+                    ui.quit();
+                } else if let Err(error) = self.tabs.save(s) {
+                    self.save_error = Some(error.to_string());
+                    self.pending_exit = true;
+                    ui.request_repaint();
+                } else {
+                    ui.quit();
+                }
+            }
+        });
     }
     fn close_requested(&mut self, _: cpui::Window) -> bool {
         if self.state.writing() {
             return false;
         }
-        // An early close during startup must not overwrite the saved tabs with an empty list.
-        if self.state.ready() || !self.state.busy() {
-            let _ = self.tabs.save(&self.state);
+        self.save_error = None;
+        if self.tabs.drafts(&self.state) > 0 {
+            self.pending_exit = true;
+            return false;
+        }
+        // An early close must not replace the previous session with an empty one.
+        if (self.state.ready() || !self.state.busy())
+            && let Err(e) = self.tabs.save(&self.state)
+        {
+            self.save_error = Some(e.to_string());
+            self.pending_exit = true;
+            return false;
         }
         true
     }
@@ -316,9 +368,10 @@ impl App for Desktop {
 
 pub(super) fn run(path: Option<PathBuf>) -> Result<(), cpui::Error> {
     let options = Options::new("GitTools")
+        .icon(APP_ICON.clone())
         .theme(theme())
         .decorations(!cfg!(windows))
-        .size(1390, 860 + TITLE_HEIGHT)
-        .min_size(960, 620 + TITLE_HEIGHT);
+        .size(1390, 860)
+        .min_size(960, 620);
     cpui::run(options, Desktop::new(path))
 }

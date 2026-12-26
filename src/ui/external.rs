@@ -186,17 +186,9 @@ fn work_file(git: &Git, path: &str) -> git::Result<PathBuf> {
     Ok(path)
 }
 
-fn blob(git: &Git, spec: &str) -> git::Result<Vec<u8>> {
-    git.read(&["cat-file", "blob", spec])
-}
-
-fn snapshot(temp: &TempDir, label: &str, name: &str, bytes: &[u8]) -> git::Result<PathBuf> {
+fn snapshot(temp: &TempDir, label: &str, name: &str) -> git::Result<PathBuf> {
     let name = Path::new(name).file_name().ok_or("无效文件名")?;
-    let dir = temp.path().join(label);
-    fs::create_dir(&dir).map_err(|e| e.to_string())?;
-    let file = dir.join(name);
-    fs::write(&file, bytes).map_err(|e| e.to_string())?;
-    Ok(file)
+    Ok(temp.path().join(label).join(name))
 }
 
 pub(super) fn pair(
@@ -205,39 +197,20 @@ pub(super) fn pair(
     file: &File,
     temp: &TempDir,
 ) -> git::Result<[PathBuf; 2]> {
-    let path = &file.path;
-    let old = file.old.as_ref().unwrap_or(path);
-    let before = if matches!(file.code, 'A' | '?') {
-        Vec::new()
+    let work = if matches!(src, Source::Work) && file.code != 'D' {
+        Some(fs::File::open(work_file(git, &file.path)?).map_err(|e| e.to_string())?)
     } else {
-        match src {
-            Source::Work => blob(git, &format!(":0:{old}"))?,
-            Source::Index => blob(git, &format!("HEAD:{old}"))?,
-            Source::History {
-                parent: Some(base), ..
-            } => blob(git, &format!("{base}:{old}"))?,
-            Source::History { parent: None, .. } => Vec::new(),
-        }
+        None
     };
-    let after = if file.code == 'D' {
-        Vec::new()
-    } else {
-        match src {
-            Source::Work => {
-                let file = work_file(git, path)?;
-                if file.metadata().map_err(|e| e.to_string())?.len() > 48 * 1024 * 1024 {
-                    return Err("文件超过 48 MiB，已跳过外部比较。".into());
-                }
-                fs::read(file).map_err(|e| e.to_string())?
-            }
-            Source::Index => blob(git, &format!(":0:{path}"))?,
-            Source::History { oid, .. } => blob(git, &format!("{oid}:{path}"))?,
-        }
-    };
-    Ok([
-        snapshot(temp, "before", old, &before)?,
-        snapshot(temp, "after", path, &after)?,
-    ])
+    let [before, after] = src.objects(file);
+    let left = snapshot(temp, "before", file.old.as_ref().unwrap_or(&file.path))?;
+    let right = snapshot(temp, "after", &file.path)?;
+    let mut exports = vec![(before, left.clone())];
+    if work.is_none() {
+        exports.push((after, right.clone()));
+    }
+    git.export_snapshots(exports, work.map(|f| (f, right.clone())))?;
+    Ok([left, right])
 }
 
 pub(super) fn conflict(git: &Git, file: &File, temp: &TempDir) -> git::Result<Command> {
@@ -248,6 +221,7 @@ pub(super) fn conflict(git: &Git, file: &File, temp: &TempDir) -> git::Result<Co
     let mut cmd = Command::new(&git.settings.conflict_path);
     let args = &git.settings.conflict_args;
     let mut files = vec![("{merged}", merged)];
+    let mut exports = Vec::new();
     let entries = git.text(&["ls-files", "--unmerged", "-z", "--", &file.path])?;
     for (index, token) in ["{base}", "{local}", "{remote}"].into_iter().enumerate() {
         if args.contains(token) {
@@ -256,13 +230,13 @@ pub(super) fn conflict(git: &Git, file: &File, temp: &TempDir) -> git::Result<Co
                 .split_terminator('\0')
                 .filter_map(|s| s.split_once('\t'))
                 .find(|(meta, _)| meta.split_whitespace().nth(2) == Some(stage.as_str()));
-            let bytes = match entry {
-                Some(_) => blob(git, &format!(":{stage}:{}", file.path))?,
-                None => Vec::new(),
-            };
-            files.push((token, snapshot(temp, &stage, &file.path, &bytes)?));
+            let name = entry.map(|_| format!(":{stage}:{}", file.path));
+            let copy = snapshot(temp, &stage, &file.path)?;
+            exports.push((name, copy.clone()));
+            files.push((token, copy));
         }
     }
+    git.export_snapshots(exports, None)?;
     for arg in args.lines().map(str::trim).filter(|a| !a.is_empty()) {
         // Expand the original argument only, never placeholders inside a file name.
         let mut rest = arg;

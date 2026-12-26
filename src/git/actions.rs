@@ -35,7 +35,7 @@ pub enum Action {
     Commit {
         options: CommitOptions,
         message: String,
-        index: Vec<(String, String, String)>,
+        index: std::sync::Arc<Vec<u8>>,
     },
     Switch {
         branch: String,
@@ -99,6 +99,39 @@ fn matches_batch(current: &[File], files: &[File]) -> bool {
     files.iter().all(|file| index.contains(file))
 }
 
+// Even a literal Git pathspec names an entire subtree. A file/directory
+// replacement can implicitly stage (or restore) unselected descendants,
+// and adding a child may also remove a tracked file at an ancestor.
+fn checked_paths<'a>(current: &[File], selected: &'a [File]) -> Result<Vec<&'a str>> {
+    use std::collections::HashSet;
+    fn paths(f: &File) -> impl Iterator<Item = &str> {
+        std::iter::once(f.path.trim_end_matches('/'))
+            .chain(f.old.as_deref().filter(|_| f.code == 'R'))
+    }
+    fn ancestors(path: &str) -> impl Iterator<Item = &str> {
+        path.match_indices('/').map(|(i, _)| &path[..i])
+    }
+
+    let names: HashSet<_> = selected.iter().flat_map(paths).collect();
+    let parents: HashSet<_> = names.iter().flat_map(|p| ancestors(p)).collect();
+    for path in current.iter().flat_map(paths) {
+        if !names.contains(path)
+            && (parents.contains(path) || ancestors(path).any(|p| names.contains(p)))
+        {
+            return Err(format!(
+                "文件与同名目录发生替换，操作还会影响未选择的路径「{path}」。请核对并一起选择相关更改。"
+            ));
+        }
+    }
+    // A parent pathspec already covers its children. Passing both can
+    // cause restore to reject the redundant child as unmatched.
+    Ok(selected
+        .iter()
+        .flat_map(paths)
+        .filter(|path| !ancestors(path).any(|p| names.contains(p)))
+        .collect())
+}
+
 impl Git {
     pub fn execute(&self, expected: &Head, action: &Action) -> Result<()> {
         let now = self.status()?;
@@ -142,7 +175,7 @@ impl Git {
                 if now.index != *index {
                     return Err("暂存区已被其他程序修改，请重新检查待提交文件。".into());
                 }
-                let mut args = vec!["commit", "-F", "-"];
+                let mut args = vec!["commit", "--quiet", "-F", "-"];
                 if options.amend {
                     args.push("--amend");
                 }
@@ -152,14 +185,23 @@ impl Git {
                 if options.sign {
                     args.push("--gpg-sign");
                 }
-                self.run(&args, Some(message.as_bytes()), 1024 * 1024, false)?;
+                self.write(&args, Some(message.as_bytes().to_owned()))?;
             }
             Action::Switch { branch, create } => {
                 self.branch_name(branch)?;
                 if *create {
-                    self.read(&["switch", "-c", branch])?;
+                    self.write(&["switch", "--no-overwrite-ignore", "-c", branch], None)?;
                 } else {
-                    self.read(&["switch", "--no-guess", "--", branch])?;
+                    self.write(
+                        &[
+                            "switch",
+                            "--no-overwrite-ignore",
+                            "--no-guess",
+                            "--",
+                            branch,
+                        ],
+                        None,
+                    )?;
                 }
             }
             Action::BranchAt { branch, oid } => {
@@ -167,14 +209,17 @@ impl Git {
                 if !matches!(oid.len(), 40 | 64) || !oid.bytes().all(|b| b.is_ascii_hexdigit()) {
                     return Err("无效的提交 ID".into());
                 }
-                self.read(&["switch", "-c", branch, oid])?;
+                self.write(
+                    &["switch", "--no-overwrite-ignore", "-c", branch, oid],
+                    None,
+                )?;
             }
             Action::Merge { source, mode } => self.merge(&now, source, *mode)?,
             Action::AbortMerge => {
                 if now.head.merge.is_none() {
                     return Err("当前没有正在进行的合并。".into());
                 }
-                self.read(&["merge", "--abort"])?;
+                self.write(&["merge", "--abort"], None)?;
             }
             Action::Discard(plan) => self.discard(&now, plan)?,
             Action::Stash { message, untracked } => self.stash(&now, message, *untracked)?,
@@ -196,7 +241,7 @@ impl Git {
                 }
                 match kind {
                     Network::Fetch => {
-                        self.read(&["fetch", remote])?;
+                        self.write(&["fetch", remote], None)?;
                     }
                     Network::Pull => {
                         if !now.clean() {
@@ -207,14 +252,17 @@ impl Git {
                             super::PullMode::Merge => ("--ff", "--no-rebase"),
                             super::PullMode::Rebase => ("--ff", "--rebase"),
                         };
-                        self.read(&[
-                            "pull",
-                            ff,
-                            rebase,
-                            "--no-autostash",
-                            remote,
-                            &format!("refs/heads/{branch}"),
-                        ])?;
+                        self.write(
+                            &[
+                                "pull",
+                                ff,
+                                rebase,
+                                "--no-autostash",
+                                remote,
+                                &format!("refs/heads/{branch}"),
+                            ],
+                            None,
+                        )?;
                     }
                     Network::Push => {
                         let spec = format!("refs/heads/{}:refs/heads/{branch}", now.head.branch);
@@ -223,7 +271,7 @@ impl Git {
                             args.push("--set-upstream");
                         }
                         args.extend([remote.as_str(), spec.as_str()]);
-                        self.read(&args)?;
+                        self.write(&args, None)?;
                     }
                 }
             }
@@ -277,9 +325,23 @@ impl Git {
         }
         self.branch_name(name)?;
         if create {
-            self.read(&["switch", "--track", "-c", name, "--", &target.key])?;
+            self.write(
+                &[
+                    "switch",
+                    "--no-overwrite-ignore",
+                    "--track",
+                    "-c",
+                    name,
+                    "--",
+                    &target.key,
+                ],
+                None,
+            )?;
         } else if name != status.head.branch {
-            self.read(&["switch", "--no-guess", "--", name])?;
+            self.write(
+                &["switch", "--no-overwrite-ignore", "--no-guess", "--", name],
+                None,
+            )?;
         }
         Ok(())
     }
@@ -289,14 +351,8 @@ impl Git {
             return Err("文件状态已变化或存在冲突，请刷新后重试。".into());
         }
         let mut bytes = Vec::new();
-        for file in files {
-            if file.code == 'R'
-                && let Some(old) = &file.old
-            {
-                bytes.extend_from_slice(old.as_bytes());
-                bytes.push(0);
-            }
-            bytes.extend_from_slice(file.path.as_bytes());
+        for path in checked_paths(current, files)? {
+            bytes.extend_from_slice(path.as_bytes());
             bytes.push(0);
         }
         let mut args = if add {
@@ -307,12 +363,13 @@ impl Git {
             vec!["restore", "--staged"]
         };
         args.extend(["--pathspec-from-file=-", "--pathspec-file-nul"]);
-        self.run(&args, Some(&bytes), 1024 * 1024, false)?;
+        self.write(&args, Some(bytes))?;
         Ok(())
     }
     pub(super) fn stage(&self, status: &Status, file: Option<&File>, add: bool) -> Result<()> {
         if let Some(f) = file {
             let expected = if add { &status.work } else { &status.staged };
+            checked_paths(expected, std::slice::from_ref(f))?;
             if !expected.contains(f) {
                 return Err("文件状态已变化，请刷新后重试。".into());
             }
@@ -331,7 +388,7 @@ impl Git {
         } else {
             args.push(".");
         }
-        self.read(&args)?;
+        self.write(&args, None)?;
         Ok(())
     }
 }

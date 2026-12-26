@@ -1,65 +1,77 @@
 use super::*;
 
 #[cfg(windows)]
-pub fn title_bar(ui: &mut Ui<'_>, s: &State) {
+fn ensure_taskbar_icon(ui: &mut Ui<'_>) {
+    use cpui::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        ICON_BIG, ICON_SMALL, SendMessageW, WM_GETICON, WM_SETICON,
+    };
+
+    let Ok(RawWindowHandle::Win32(window)) = ui.window_handle().map(|h| h.as_raw()) else {
+        return;
+    };
+    ui.local_mut(
+        "taskbar-icon",
+        || None,
+        |applied| {
+            if *applied == Some(window.hwnd) {
+                return;
+            }
+            // CPUI 0.4.3 sets only ICON_SMALL. winit owns that 128px icon for the
+            // window's lifetime. Reuse it for ICON_BIG on the same UI thread.
+            let hwnd = window.hwnd.get() as _;
+            unsafe {
+                let icon = SendMessageW(hwnd, WM_GETICON, ICON_SMALL as usize, 0);
+                if icon != 0 {
+                    SendMessageW(hwnd, WM_SETICON, ICON_BIG as usize, icon);
+                    *applied = Some(window.hwnd);
+                }
+            }
+        },
+    );
+}
+
+#[cfg(windows)]
+fn window_controls(ui: &mut Ui<'_>) {
+    ensure_taskbar_icon(ui);
     let maximized = ui.window_maximized();
     let (label, icon) = if maximized {
         ("还原", I::WindowRestore)
     } else {
         ("最大化", I::WindowMaximize)
     };
-    ui.row()
-        .w_fill()
-        .h(TITLE_HEIGHT)
-        .pl(12)
-        .bg(HEADER)
-        .drag_window()
-        .children(|ui| {
-            if s.ready() && !s.restoring() {
-                branch_line(
-                    ui,
-                    s.repo.current(),
-                    format_args!("{}  ·  ", s.repo.name()),
-                    "  —  GitTools",
-                )
-                .text_color(WHITE)
-                .truncate();
+    let mut caption = ui.theme();
+    caption.foreground = WHITE;
+    caption.muted = HEADER.mix(WHITE, 0.16);
+    caption.control_height = MENU_HEIGHT as f32;
+    caption.radius = 0.;
+    caption.spacing = 0.;
+    for (name, glyph) in [("最小化", I::Minus), (label, icon), ("关闭", I::Close)] {
+        if glyph == I::Close {
+            caption.muted = Color::hex(0xc42b1c);
+        }
+        let clicked = ui.with_theme(caption, |ui| {
+            let button = ui
+                .button("")
+                .ghost()
+                .w(46)
+                .icon(glyph)
+                .aria_label(name)
+                .tab_stop(false);
+            if glyph == icon {
+                button.maximize_button().clicked()
             } else {
-                ui.text("GitTools").text_color(WHITE).w_fill();
-            }
-            let mut caption = ui.theme();
-            caption.foreground = WHITE;
-            caption.muted = HEADER.mix(WHITE, 0.16);
-            caption.control_height = TITLE_HEIGHT as f32;
-            caption.radius = 0.;
-            caption.spacing = 0.;
-            for (name, glyph) in [("最小化", I::Minus), (label, icon), ("关闭", I::Close)] {
-                if glyph == I::Close {
-                    caption.muted = Color::hex(0xc42b1c);
-                }
-                let clicked = ui.with_theme(caption, |ui| {
-                    let button = ui
-                        .button("")
-                        .ghost()
-                        .w(46)
-                        .icon(glyph)
-                        .aria_label(name)
-                        .tab_stop(false);
-                    if glyph == icon {
-                        button.maximize_button().clicked()
-                    } else {
-                        button.clicked()
-                    }
-                });
-                if clicked {
-                    match glyph {
-                        I::Minus => ui.minimize_window(),
-                        I::Close => ui.request_close(),
-                        _ => ui.set_window_maximized(!maximized),
-                    }
-                }
+                button.clicked()
             }
         });
+        if clicked {
+            match glyph {
+                I::Minus => ui.minimize_window(),
+                I::Close => ui.request_close(),
+                _ => ui.set_window_maximized(!maximized),
+            }
+        }
+    }
 }
 
 pub fn browse(ui: &mut Ui<'_>, s: &mut State) {
@@ -206,18 +218,22 @@ fn menu(ui: &mut Ui<'_>, s: &mut State, title: &str, items: &[(&str, Tool)]) {
     });
 }
 
-pub fn top(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
+pub fn menu_bar(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
+    let bar = ui.row().h(MENU_HEIGHT).w_fill().gap(0).bg(HEADER);
+    #[cfg(windows)]
+    let bar = bar.drag_window();
+    bar.children(|ui| {
+        menus(ui, s, tabs);
+        #[cfg(windows)]
+        window_controls(ui);
+    });
+}
+
+fn menus(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
     use Network::*;
     use Tool::*;
-    let menu_bar = ui.row().h(32).w_fill().px(12).bg(HEADER);
-    menu_bar.disabled(s.locked()).children(|ui| {
-        ui.row().gap(7).pr(14).children(|ui| {
-            ui.icon(I::GitBranch).size(19).text_color(WHITE);
-            ui.text("GitTools")
-                .font_bold()
-                .text_size(14)
-                .text_color(WHITE);
-        });
+    let row = ui.row().h(MENU_HEIGHT).w_fill().pl(4).pr(8);
+    row.disabled(s.locked()).children(|ui| {
         menu(
             ui,
             s,
@@ -291,6 +307,12 @@ pub fn top(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
         }
         tabs.library.toggle_button(ui, I::Menu, "本地仓库");
     });
+}
+
+pub fn toolbar(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
+    use Network::*;
+    use Tool::*;
+
     if !s.ready() {
         return;
     }
@@ -298,7 +320,7 @@ pub fn top(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
     if s.restoring() || s.suspended() {
         return;
     }
-    let toolbar = ui.row().h(58).px(10).w_fill().bg(PANEL);
+    let toolbar = ui.row().h(TOOLBAR_HEIGHT).px(10).w_fill().bg(PANEL);
     toolbar.disabled(s.locked()).children(|ui| {
         for (icon, name, tool) in [
             (I::Commit, "提交", Commit),
@@ -414,14 +436,7 @@ pub fn welcome(ui: &mut Ui<'_>, s: &mut State, library: &mut library::Library) {
     ui.column().fill().center().children(|ui| {
         ui.column().w(540).gap(14).children(|ui| {
             ui.row().gap(14).children(|ui| {
-                ui.row()
-                    .size(50, 50)
-                    .bg(BLUE)
-                    .rounded(10)
-                    .center()
-                    .children(|ui| {
-                        ui.icon(I::GitBranch).size(32).text_color(WHITE);
-                    });
+                ui.image(&APP_ICON).size(50, 50);
                 ui.column().gap(5).children(|ui| {
                     ui.text("打开本地仓库").text_size(22).font_semibold();
                     ui.text("选择 Git 项目目录，或将文件夹拖到窗口。").muted();
@@ -715,7 +730,7 @@ fn show_footer(s: &State) -> bool {
 
 pub fn workspace_height(ui: &Ui<'_>, s: &State) -> f32 {
     // Menu, repository tabs, toolbar and rule above the workspace.
-    let top = TITLE_HEIGHT as f32 + 32. + 30. + 58. + 1.;
+    let top = (MENU_HEIGHT + TAB_HEIGHT + TOOLBAR_HEIGHT + 1) as f32;
     let merge = if s.repo.current().merge.is_some() || s.repo.current().rebasing {
         36.
     } else {

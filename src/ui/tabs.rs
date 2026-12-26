@@ -3,11 +3,17 @@ mod preload;
 use super::*;
 use std::{fs, sync::mpsc, thread};
 
+pub(super) fn parked_bytes(tab: &State) -> usize {
+    preload::estimate_bytes(&tab.repo, &tab.patch)
+        + tab.files.iter().map(preload::file_bytes).sum::<usize>()
+        + (tab.files.capacity() - tab.files.len()) * size_of::<File>()
+}
+
 pub struct TabLoad {
     pub root: PathBuf,
     scope: Scope,
     preview: Option<(Source, File)>,
-    preload: bool,
+    preload_budget: Option<usize>,
 }
 
 pub struct TabResult {
@@ -25,35 +31,40 @@ enum TabData {
 
 impl TabLoad {
     pub fn read(self, git: &Git) -> TabResult {
-        let data = git.load(self.scope).and_then(|repo| {
-            if !library::same_path(&self.root, &repo.root) {
-                return Err("仓库目录已发生变化，请重新打开。".into());
-            }
-            if self.preload {
-                // Build file indices and the initial patch off the UI thread.
-                let mut tab = State::prepare_restored(repo, git);
-                tab.preload_bytes = preload::estimate_bytes(&tab.repo, &tab.patch);
-                return Ok(TabData::Prepared(tab));
-            }
-            // Keep the cached diff visible until its replacement is ready. A
-            // changed file or source will go through the normal selection path.
-            let preview = self.preview.and_then(|(source, file)| {
-                let files = match source {
-                    Source::Work => &repo.status.work,
-                    Source::Index => &repo.status.staged,
-                    Source::History { .. } => return None,
-                };
-                if !files.contains(&file) {
-                    return None;
+        let data = git
+            .load_bounded(|_| self.scope, self.preload_budget.unwrap_or(usize::MAX))
+            .and_then(|repo| {
+                if !library::same_path(&self.root, &repo.root) {
+                    return Err("仓库目录已发生变化，请重新打开。".into());
                 }
-                let patch = git.patch(&source, &file).ok()?;
-                Some(Box::new((source, file, patch)))
+                if let Some(budget) = self.preload_budget {
+                    if preload::estimate_bytes(&repo, &Patch::default()) > budget {
+                        return Err(git::PRELOAD_FULL.into());
+                    }
+                    // Build file indices and the initial patch off the UI thread.
+                    let mut tab = State::prepare_restored(repo, git);
+                    tab.preload_bytes = preload::estimate_bytes(&tab.repo, &tab.patch);
+                    return Ok(TabData::Prepared(tab));
+                }
+                // Keep the cached diff visible until its replacement is ready. A
+                // changed file or source will go through the normal selection path.
+                let preview = self.preview.and_then(|(source, file)| {
+                    let files = match source {
+                        Source::Work => &repo.status.work,
+                        Source::Index => &repo.status.staged,
+                        Source::History { .. } => return None,
+                    };
+                    if !files.contains(&file) {
+                        return None;
+                    }
+                    let patch = git.patch(&source, &file).ok()?;
+                    Some(Box::new((source, file, patch)))
+                });
+                Ok(TabData::Refresh {
+                    repo: Box::new(repo),
+                    preview,
+                })
             });
-            Ok(TabData::Refresh {
-                repo: Box::new(repo),
-                preview,
-            })
-        });
         TabResult {
             root: self.root,
             data,
@@ -236,6 +247,13 @@ impl Tabs {
             .collect()
     }
 
+    pub fn drafts(&self, current: &State) -> usize {
+        self.other
+            .iter()
+            .chain(std::iter::once(current))
+            .filter(|s| !s.draft.is_empty() && s.draft != s.settings.template)
+            .count()
+    }
     pub fn save(&self, current: &State) -> std::io::Result<()> {
         let Some(file) = self.library.tabs_file() else {
             return Ok(());
@@ -293,8 +311,15 @@ impl Tabs {
             .filter(|s| s.preload_bytes == 0 && !s.suspended() && !s.restoring())
             .collect();
         cached.sort_unstable_by_key(|s| std::cmp::Reverse(s.last_used));
-        for tab in cached.into_iter().skip(limit) {
-            tab.suspend();
+        // Visited tabs have a separate ceiling. Warming a new tab must
+        // never force an eviction from the recently used list.
+        let mut remaining = 32 * 1024 * 1024;
+        for (i, tab) in cached.into_iter().enumerate() {
+            if i >= limit || tab.parked_bytes > remaining {
+                tab.suspend();
+            } else {
+                remaining -= tab.parked_bytes;
+            }
         }
     }
     pub fn apply_settings(
@@ -353,7 +378,7 @@ impl Tabs {
         let target = self.at(current, to);
         let warm = !target.suspended() && !target.restoring();
         let load = TabLoad {
-            preload: false,
+            preload_budget: None,
             root: target.repo.root.clone(),
             scope: target.repo.scope.clone(),
             preview: target
@@ -399,6 +424,11 @@ impl Tabs {
                     }
                 }
                 self.library.remember(&current.repo);
+            }
+            Err(error) if error == git::PRELOAD_FULL => {
+                // A user can take over a background read just as it exhausts
+                // its budget. Retry in the foreground without dropping the tab.
+                self.activate(current, to, close_previous);
             }
             Err(_) if self.at(current, to).restoring() => {
                 ui.toast(format_args!(
@@ -530,7 +560,7 @@ impl Tabs {
         let first = (self.active + 1).saturating_sub(visible);
         let width = ((ui.window_size().0 - 100.) / visible as f32).min(204.);
         ui.row()
-            .h(30)
+            .h(TAB_HEIGHT)
             .w_fill()
             .px(9)
             .gap(4)
@@ -606,5 +636,32 @@ impl Tabs {
                 self.library
                     .toggle_button(ui, I::ChevronDown, "快速打开仓库");
             });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cached_tabs_respect_both_count_and_retained_size() {
+        let mut current = State::default();
+        let mut tabs = Tabs::startup(library::Library::default(), &mut current, &mut None);
+        for size in [18, 18, 4] {
+            let mut tab = State::default();
+            tab.last_used =
+                current.last_used + std::time::Duration::from_secs(tabs.other.len() as u64);
+            tab.parked_bytes = size * 1024 * 1024;
+            tab.draft = "saved in memory".into();
+            tabs.other.push(tab);
+        }
+        tabs.trim_cache(3);
+        assert!(tabs.other[0].suspended());
+        assert!(!tabs.other[1].suspended());
+        assert!(!tabs.other[2].suspended());
+        tabs.trim_cache(1);
+        assert!(tabs.other[1].suspended());
+        assert!(!tabs.other[2].suspended());
+        assert_eq!(tabs.drafts(&current), 3);
     }
 }

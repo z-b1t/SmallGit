@@ -7,7 +7,7 @@ fn history_and_file_status_share_staging_layout_and_filter() {
     let mut w = WindowTest {
         app: Desktop::new(Some(g.root.clone())),
         ctx: Context::new(theme()),
-        screen: Offscreen::new(960., 620. + TITLE_HEIGHT as f32, 1.).unwrap(),
+        screen: Offscreen::new(960., 620., 1.).unwrap(),
     };
     w.wait();
     let layout = |w: &WindowTest| {
@@ -50,11 +50,10 @@ fn history_and_file_status_share_staging_layout_and_filter() {
 #[test]
 fn real_workspace_interactions() {
     let (_tmp, g) = fixture();
-    let caption = TITLE_HEIGHT as f32;
     let mut w = WindowTest {
         app: Desktop::new(None),
         ctx: Context::new(theme()),
-        screen: Offscreen::new(1400., 860. + caption, 1.).unwrap(),
+        screen: Offscreen::new(1400., 860., 1.).unwrap(),
     };
     w.wait();
     w.screenshot("welcome");
@@ -62,14 +61,18 @@ fn real_workspace_interactions() {
     w.app.state.open_path(g.root.clone());
     w.wait();
     w.screenshot("workspace");
+    let file_menu = w.control_rect(Role::Label, "文件", 0);
+    assert!(file_menu.x0 < 24. && file_menu.y1 <= MENU_HEIGHT as f64);
+    let tab = w.control_rect(Role::Label, "TapTap", 0);
+    assert!(tab.y0 >= MENU_HEIGHT as f64 && tab.y1 <= (MENU_HEIGHT + TAB_HEIGHT) as f64);
     assert_eq!(w.app.state.patch.adds, 3);
     assert_eq!(w.app.state.patch.dels, 4);
     assert_eq!(w.app.state.repo.log.len(), 10);
-    w.click(600., 223. + caption);
+    w.click(600., 223.);
     assert_eq!(w.app.state.commit, Some(0));
     assert_eq!(w.app.state.files.len(), 1);
     w.screenshot("history");
-    w.click(480., 198. + caption);
+    w.click(480., 198.);
     assert_eq!(w.app.state.commit, None);
     w.click_control(
         Role::Button,
@@ -78,7 +81,7 @@ fn real_workspace_interactions() {
     assert_eq!(g.status().unwrap().staged.len(), 2);
     assert_eq!(w.app.state.repo.status.staged.len(), 2);
     assert_eq!(w.app.state.selected.as_ref().unwrap().0, Source::Index);
-    w.click(40., 88. + caption);
+    w.click(40., 88.);
     assert!(w.app.state.files_only);
     w.ctx.input.text.push_str("测试界面提交");
     w.frame();
@@ -98,7 +101,7 @@ fn real_workspace_interactions() {
     assert!(w.app.state.draft.is_empty());
     assert!(w.app.state.repo.status.staged.is_empty());
     assert_eq!(g.status().unwrap().work.len(), 2);
-    w.click(70., 202. + caption);
+    w.click(70., 202.);
     assert!(!w.app.state.files_only);
     w.app.state.select(Some(1));
     w.frame();
@@ -108,7 +111,7 @@ fn real_workspace_interactions() {
     w.wait();
     assert_eq!(w.app.state.selected_file().unwrap().path, "README.md");
     assert_eq!(w.app.state.patch.adds, 2);
-    w.screen = Offscreen::new(960., 620. + caption, 1.25).unwrap();
+    w.screen = Offscreen::new(960., 620., 1.25).unwrap();
     w.frame();
     w.frame();
     w.screenshot("compact");
@@ -116,16 +119,26 @@ fn real_workspace_interactions() {
 
 #[cfg(windows)]
 #[test]
-fn blue_caption_and_window_controls() {
+fn menu_bar_supports_dragging_and_window_controls() {
     let mut app = Desktop::new(None);
     let mut ctx = Context::new(theme());
     let mut target = Offscreen::new(1000., 680., 1.).unwrap();
     ctx.frame(&mut target, &mut app);
     ctx.frame(&mut target, &mut app);
     let pixels = &target.snapshot().pixels;
-    for y in [0, 15, 29, 30, 40] {
+    for y in [0, 15, 31] {
         assert_eq!(pixels[y * 1000 + 500] & 0xffffff, 0x0b489f);
     }
+    assert_eq!(pixels[40 * 1000 + 500] & 0xffffff, 0xffffff);
+    ctx.input.pointer = Some((500., 15.));
+    ctx.input.pressed = true;
+    ctx.frame(&mut target, &mut app);
+    ctx.input.pointer = Some((520., 15.));
+    ctx.input.down = true;
+    assert!(ctx.frame(&mut target, &mut app).drag_window);
+    ctx.input.down = false;
+    ctx.input.released = true;
+    ctx.frame(&mut target, &mut app);
     let mut click = |ctx: &mut Context, x| {
         ctx.input.pointer = Some((x, 15.));
         ctx.input.pressed = true;
@@ -145,7 +158,7 @@ fn file_views_are_invalidated_even_when_the_file_count_stays_the_same() {
     let mut state = State::default();
     state.editor.search = "OLD".into();
     let mut repo = Repo::default();
-    repo.status.work.push(File {
+    Arc::get_mut(&mut repo.status).unwrap().work.push(File {
         code: 'R',
         path: "after".into(),
         old: Some("old".into()),
@@ -159,7 +172,7 @@ fn file_views_are_invalidated_even_when_the_file_count_stays_the_same() {
     ));
     assert!(state.file_view(&Source::Index).rows.is_empty());
     let mut repo = Repo::default();
-    repo.status.work.push(File {
+    Arc::get_mut(&mut repo.status).unwrap().work.push(File {
         code: 'M',
         path: "other".into(),
         old: None,
@@ -177,7 +190,7 @@ fn file_views_are_invalidated_even_when_the_file_count_stays_the_same() {
 #[test]
 fn large_first_search_preserves_indices_across_sort_and_filter_changes() {
     let mut state = State::default();
-    state.repo.status.work = (0..16_385)
+    Arc::get_mut(&mut state.repo.status).unwrap().work = (0..16_385)
         .map(|i| File {
             code: 'M',
             path: format!("dir/{:05}", 16_385 - i),
@@ -191,4 +204,66 @@ fn large_first_search_preserves_indices_across_sort_and_filter_changes() {
     assert_eq!(state.file_view(&Source::Work).rows, [42, 16_380]);
     state.editor.search = "dir/00001".into();
     assert_eq!(state.file_view(&Source::Work).rows, [16_384]);
+    state.editor.search.clear();
+    let all = state.file_view(&Source::Work);
+    assert_eq!(all.rows.len(), 16_385);
+    state.editor.search = "dir/0000".into();
+    assert_eq!(state.file_view(&Source::Work).rows.len(), 9);
+    state.editor.search = "dir/00002".into();
+    assert_eq!(state.file_view(&Source::Work).rows, [16_383]);
+    state.editor.search.clear();
+    assert!(Arc::ptr_eq(&all, &state.file_view(&Source::Work)));
+}
+
+#[test]
+fn latest_query_and_snapshot_win_while_indexing_large_lists() {
+    let (_tmp, g) = fixture();
+    let mut w = WindowTest {
+        app: Desktop::new(Some(g.root.clone())),
+        ctx: Context::new(theme()),
+        screen: Offscreen::new(1280., 800., 1.).unwrap(),
+    };
+    w.wait();
+    let repo = |name: &str| {
+        let mut repo = Repo {
+            root: g.root.clone(),
+            ..Default::default()
+        };
+        let status = Arc::get_mut(&mut repo.status).unwrap();
+        status.work = (0..20_000)
+            .rev()
+            .map(|i| File {
+                path: format!("{name}/{i:05}"),
+                code: 'U',
+                old: None,
+            })
+            .collect();
+        repo
+    };
+    w.app.state.editor.search = "first".into();
+    w.app.state.install(repo("first"), Focus::Keep);
+    w.frame();
+    assert!(w.app.state.pending_views.is_some());
+    w.app.state.install(repo("second"), Focus::Keep);
+    w.frame();
+    w.app.state.editor.search = "second/19".into();
+    w.app.state.editor.by_path = true;
+    w.frame();
+    w.app.state.editor.search = "SECOND/19999".into();
+    w.app.state.select(None);
+    let start = Instant::now();
+    loop {
+        w.frame();
+        if w.app.state.pending_views.is_none() {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    w.wait();
+    assert_eq!(w.app.state.selected_file().unwrap().path, "second/19999");
+    assert_eq!(w.app.state.file_view(&Source::Work).rows, [0]);
+    w.app.state.files = Vec::with_capacity(250_000);
+    w.app.state.select(None);
+    assert_eq!(w.app.state.files.capacity(), 0);
 }

@@ -4,14 +4,13 @@ use super::*;
 fn file_status_actions_and_amend() {
     let (_tmp, g) = fixture();
     prepare(&g);
-    let h = TITLE_HEIGHT as f32;
     let mut w = WindowTest {
         app: Desktop::new(Some(g.root.clone())),
         ctx: Context::new(theme()),
-        screen: Offscreen::new(1400., 860. + h, 1.).unwrap(),
+        screen: Offscreen::new(1400., 860., 1.).unwrap(),
     };
     w.wait();
-    w.click(80., 174. + h);
+    w.click(80., 174.);
     assert!(w.app.state.files_only);
     w.screenshot("file-status");
     w.click_control(Role::Button, "暂存区块");
@@ -30,15 +29,15 @@ fn file_status_actions_and_amend() {
     assert_eq!(w.app.state.draft, "优化背包物品的堆叠逻辑");
     w.click_control(Role::CheckBox, "修改最后一次提交");
     assert!(w.app.state.draft.is_empty());
-    w.click(325., 470. + h);
+    w.click(325., 470.);
     w.ctx.input.command = true;
-    w.click(325., 494. + h);
+    w.click(325., 494.);
     w.ctx.input.command = false;
     assert_eq!(w.app.state.editor.marked.len(), 2);
     w.click_control(Role::Button, "暂存所选");
     assert_eq!(g.status().unwrap().staged.len(), 2);
     w.click_control(Role::Button, "取消所有暂存");
-    w.click(1240., 135. + h);
+    w.click(1240., 135.);
     w.ctx.input.text.push_str("readme");
     w.wait();
     assert_eq!(w.app.state.selected_file().unwrap().path, "README.md");
@@ -48,7 +47,7 @@ fn file_status_actions_and_amend() {
     w.app.state.editor.search.clear();
     w.app.state.select(None);
     w.wait();
-    w.screen = Offscreen::new(960., 620. + h, 1.25).unwrap();
+    w.screen = Offscreen::new(960., 620., 1.25).unwrap();
     w.settle();
     w.screenshot("file-status-compact");
 }
@@ -67,14 +66,13 @@ fn inline_commit_then_push_to_local_upstream() {
     g.read(&["push", "-u", "origin", "main"]).unwrap();
     fs::write(g.root.join("demo"), "new\n").unwrap();
     g.read(&["add", "demo"]).unwrap();
-    let h = TITLE_HEIGHT as f32;
     let mut w = WindowTest {
         app: Desktop::new(Some(g.root.clone())),
         ctx: Context::new(theme()),
-        screen: Offscreen::new(1400., 860. + h, 1.).unwrap(),
+        screen: Offscreen::new(1400., 860., 1.).unwrap(),
     };
     w.wait();
-    w.click(40., 88. + h);
+    w.click(40., 88.);
     w.ctx.input.text.push_str("从底部提交并推送");
     w.frame();
     w.click_control(Role::CheckBox, "立即推送变更到 origin/main");

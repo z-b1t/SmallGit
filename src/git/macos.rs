@@ -8,7 +8,7 @@ use std::{
     process::{Child, Command},
     sync::{Arc, Mutex},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 static AUTO_GIT: Mutex<Option<PathBuf>> = Mutex::new(None);
@@ -117,24 +117,10 @@ pub(super) fn stop(child: &Child) {
     }
 }
 
-pub(super) fn finish_pipes<T>(
-    out: &thread::JoinHandle<T>,
-    err: &thread::JoinHandle<T>,
-) -> Result<()> {
-    // A detached helper can keep inherited descriptors open after Git exits.
-    let start = Instant::now();
-    while !out.is_finished() || !err.is_finished() {
-        if start.elapsed() >= Duration::from_secs(3) {
-            return Err("Git 已退出，但辅助程序仍占用输出管道。请刷新并核对仓库状态。".into());
-        }
-        thread::sleep(Duration::from_millis(2));
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
     #[test]
     fn finder_search_skips_relative_paths_and_defers_system_git() {

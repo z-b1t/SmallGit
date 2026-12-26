@@ -150,9 +150,12 @@ pub struct State {
     resume: Option<Resume>,
     pub last_used: std::time::Instant,
     pub preload_bytes: usize,
+    pub parked_bytes: usize,
     pub editor: composer::Editor,
     pub indices: [changes::FileIndex; 2],
+    pub pending_views: Option<changes::PendingViews>,
     pub close_tab: bool,
+    pub saving: bool,
     pub forms: dialogs::Forms,
     pub repo: Repo,
     pub commit: Option<usize>,
@@ -189,9 +192,12 @@ impl Default for State {
             resume: None,
             last_used: std::time::Instant::now(),
             preload_bytes: 0,
+            parked_bytes: 0,
             editor: composer::Editor::default(),
             indices: Default::default(),
+            pending_views: None,
             close_tab: false,
+            saving: false,
             forms: dialogs::Forms::default(),
             repo: Repo::default(),
             commit: None,
@@ -268,6 +274,8 @@ impl State {
     pub fn prepare_restored(repo: Repo, git: &Git) -> Box<Self> {
         let mut tab = Box::new(Self::new(git.settings.clone()));
         tab.install(repo, Focus::Restore);
+        tab.file_view(&Source::Work);
+        tab.file_view(&Source::Index);
         if let Some(Job::Diff(source, file)) = tab.queue.take() {
             tab.patch = git
                 .patch(&source, &file)
@@ -306,19 +314,25 @@ impl State {
         !self.repo.root.as_os_str().is_empty()
     }
     pub fn busy(&self) -> bool {
-        self.queue.is_some() || self.running.is_some()
+        self.saving || self.queue.is_some() || self.running.is_some()
     }
     pub fn locked(&self) -> bool {
-        self.queue
-            .as_ref()
-            .is_some_and(|job| job.writing() || job.loading())
+        self.saving
+            || self
+                .queue
+                .as_ref()
+                .is_some_and(|job| job.writing() || job.loading())
             || self.running.as_ref().is_some_and(|r| r.write || r.load)
     }
     pub fn writing(&self) -> bool {
-        self.queue.as_ref().is_some_and(Job::writing)
+        self.saving
+            || self.queue.as_ref().is_some_and(Job::writing)
             || self.running.as_ref().is_some_and(|r| r.write)
     }
     pub fn busy_label(&self) -> Option<&'static str> {
+        if self.saving {
+            return Some("保存设置");
+        }
         self.queue.as_ref().map(Job::label).or_else(|| {
             self.running.as_ref().map(|r| {
                 if r.cancel.load(Ordering::Relaxed) {
@@ -405,6 +419,8 @@ impl State {
             || self.patch.lines.len() > 4_096
         {
             self.suspend();
+        } else {
+            self.parked_bytes = tabs::parked_bytes(self);
         }
     }
     pub fn suspend(&mut self) {
@@ -417,19 +433,22 @@ impl State {
         self.selected = None;
         self.commit = None;
         self.history_path = None;
+        self.parked_bytes = 0;
         self.files = Vec::new();
         self.patch = Patch::default();
         self.matches = Vec::new();
         self.groups = Default::default();
         self.indices = Default::default();
+        self.pending_views = None;
         self.editor.marked.clear();
         self.repo = Repo {
             root: std::mem::take(&mut self.repo.root),
             scope: std::mem::take(&mut self.repo.scope),
             status: git::Status {
-                head: std::mem::take(&mut self.repo.status.head),
+                head: self.repo.status.head.clone(),
                 ..Default::default()
-            },
+            }
+            .into(),
             ..Default::default()
         };
     }
@@ -526,7 +545,7 @@ impl State {
         self.cancel_preview();
         self.commit = commit;
         self.selected = None;
-        self.files.clear();
+        self.files = Vec::new();
         self.patch = Patch::default();
         if let Some(src) = self.history_source() {
             self.history_path = previous.and_then(|(old, path)| (old == src).then_some(path));
@@ -538,20 +557,30 @@ impl State {
                     sources.reverse();
                 }
                 for source in sources {
-                    let view = self.file_view(&source);
+                    let matches = self.editor.file_filter();
                     if let Some(i) = self
                         .list(&source)
                         .iter()
-                        .enumerate()
-                        .position(|(i, f)| f.path == name && view.included[i])
+                        .position(|f| f.path == name && matches(f))
                     {
                         self.choose(source, i);
                         return;
                     }
                 }
             }
+            let status = &self.repo.status;
+            let filtered = !self.editor.search.trim().is_empty();
+            if filtered && status.work.len() + status.staged.len() >= changes::ASYNC_FILES {
+                // The background index will select the first match.
+                return;
+            }
             for source in [Source::Work, Source::Index] {
-                if let Some(i) = self.file_view(&source).included.iter().position(|&v| v) {
+                let first = if filtered {
+                    self.file_view(&source).included.iter().position(|&v| v)
+                } else {
+                    (!self.list(&source).is_empty()).then_some(0)
+                };
+                if let Some(i) = first {
                     self.choose(source, i);
                     return;
                 }
@@ -560,12 +589,13 @@ impl State {
     }
     pub fn reindex(&mut self) {
         self.filter = self.query.trim().to_lowercase();
+        let mut scratch = String::new();
         self.matches = self
             .repo
             .log
             .iter()
             .enumerate()
-            .filter(|(_, c)| c.search.contains(&self.filter))
+            .filter(|(_, c)| c.matches(&self.filter, &mut scratch))
             .map(|(i, _)| i)
             .collect();
     }
@@ -589,6 +619,7 @@ impl State {
         }
         self.repo = repo;
         self.indices = Default::default();
+        self.pending_views = None;
         self.groups = Default::default();
         self.focus_history(focus, old, last);
     }
@@ -730,9 +761,10 @@ impl State {
                             .max()
                             .unwrap_or(0),
                     );
+                    let mut scratch = String::new();
                     self.matches.extend(
                         (loaded..self.repo.log.len())
-                            .filter(|&i| self.repo.log[i].search.contains(&self.filter)),
+                            .filter(|&i| self.repo.log[i].matches(&self.filter, &mut scratch)),
                     );
                     if self.patch.note == "读取差异…"
                         || (self.commit.is_some() && self.files.is_empty())
@@ -764,8 +796,9 @@ impl State {
                     && status.behind == self.repo.status.behind
                 {
                     let last = self.selected_path();
-                    self.repo.status = *status;
+                    self.repo.status = status.into();
                     self.indices = Default::default();
+                    self.pending_views = None;
                     self.editor.marked.clear();
                     tabs.library.update(&self.repo);
                     self.query.clear();
