@@ -206,9 +206,19 @@ impl Git {
             if meta.is_dir() {
                 return Ok(Patch::note("子模块或嵌套仓库，仅显示状态。"));
             }
-            if meta.len() > 8 * 1024 * 1024 {
+            if meta.len() > super::blob::PREVIEW_BYTES {
                 return Ok(Patch::note("工作区文件超过 8 MiB，已跳过预览。"));
             }
+        }
+        // The old side may be huge even when the current file is tiny
+        // or gone. Limit the objects before Git expands either side.
+        let versions = self.blobs(src.objects(file))?;
+        if versions
+            .iter()
+            .flatten()
+            .any(|b| b.size > super::blob::PREVIEW_BYTES)
+        {
+            return Ok(Patch::note("Git 文件版本超过 8 MiB，已跳过预览。"));
         }
         let context = format!("--unified={}", self.settings.context);
         let mut args = vec![
@@ -297,7 +307,7 @@ impl Git {
             args.push("--reverse");
         }
         args.push("-");
-        self.run(&args, Some(&part), 1024 * 1024, false)?;
+        self.write(&args, Some(part))?;
         Ok(())
     }
 }

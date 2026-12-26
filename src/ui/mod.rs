@@ -45,6 +45,8 @@ struct Desktop {
     preferences: preferences::Panel,
     fetch: fetch::AutoFetch,
     focused: bool,
+    pending_exit: bool,
+    save_error: Option<String>,
     pending_open: Option<PathBuf>,
     tabs: Tabs,
     state: State,
@@ -65,6 +67,8 @@ impl Desktop {
             preferences,
             fetch: fetch::AutoFetch::default(),
             focused: false,
+            pending_exit: false,
+            save_error: None,
             pending_open: path,
             tabs,
             state,
@@ -135,7 +139,11 @@ impl App for Desktop {
             }
         }
         let focused = ui.window_focused();
+        if std::mem::take(&mut self.pending_exit) {
+            ui.open_dialog("exit");
+        }
         let modal = [
+            "exit",
             "settings",
             "open-path",
             "error",
@@ -295,14 +303,48 @@ impl App for Desktop {
             chrome::progress(ui, s);
         }
         self.tabs.preload(ui, s);
+        ui.dialog("exit").title("退出 GitTools").children(|ui| {
+            let count = self.tabs.drafts(s);
+            if count > 0 {
+                ui.text(format_args!(
+                    "有 {count} 个仓库的提交说明草稿尚未保存，退出后将丢失。工作区文件会保留。"
+                ))
+                .w_fill();
+            }
+            if let Some(error) = &self.save_error {
+                ui.text(format_args!("无法保存标签记录。{error}"))
+                    .text_color(RED)
+                    .w_fill();
+            }
+            if dialogs::buttons(ui, "exit", "仍然退出", s.writing()) {
+                if self.save_error.is_some() {
+                    ui.quit();
+                } else if let Err(error) = self.tabs.save(s) {
+                    self.save_error = Some(error.to_string());
+                    self.pending_exit = true;
+                    ui.request_repaint();
+                } else {
+                    ui.quit();
+                }
+            }
+        });
     }
     fn close_requested(&mut self, _: cpui::Window) -> bool {
         if self.state.writing() {
             return false;
         }
-        // An early close during startup must not overwrite the saved tabs with an empty list.
-        if self.state.ready() || !self.state.busy() {
-            let _ = self.tabs.save(&self.state);
+        self.save_error = None;
+        if self.tabs.drafts(&self.state) > 0 {
+            self.pending_exit = true;
+            return false;
+        }
+        // An early close must not replace the previous session with an empty one.
+        if (self.state.ready() || !self.state.busy())
+            && let Err(e) = self.tabs.save(&self.state)
+        {
+            self.save_error = Some(e.to_string());
+            self.pending_exit = true;
+            return false;
         }
         true
     }

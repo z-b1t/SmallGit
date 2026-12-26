@@ -4,9 +4,8 @@ use std::sync::Arc;
 
 #[derive(Default)]
 pub struct FileIndex {
-    order: Vec<usize>,
+    unfiltered: Option<Arc<FileView>>,
     by_path: bool,
-    labels: Vec<String>,
     query: String,
     view: Arc<FileView>,
 }
@@ -19,9 +18,7 @@ pub struct FileView {
 }
 
 impl FileIndex {
-    fn sort(order: &mut Vec<usize>, files: &[File], by_path: bool) {
-        order.clear();
-        order.extend(0..files.len());
+    fn sort(order: &mut [usize], files: &[File], by_path: bool) {
         if by_path {
             order.sort_by(|&a, &b| files[a].path.cmp(&files[b].path));
         } else {
@@ -35,61 +32,126 @@ impl FileIndex {
             });
         }
     }
+    fn ready(&self, len: usize, query: &str, by_path: bool) -> bool {
+        self.view.included.len() == len && self.query == query && self.by_path == by_path
+    }
     fn view(&mut self, files: &[File], search: &str, by_path: bool) -> Arc<FileView> {
-        if self.order.len() != files.len() {
-            *self = Self::default();
-        }
         let query = search.trim().to_lowercase();
-        let sort = self.order.len() != files.len() || self.by_path != by_path;
-        if !sort && self.query == query {
+        if self.ready(files.len(), &query, by_path) {
             return self.view.clone();
         }
-        let build_labels = !query.is_empty() && self.labels.is_empty();
-        if build_labels && files.len() >= 16_384 {
-            // On a large first search, prepare disjoint slices of the label
-            // cache concurrently with sorting, in the original file order.
-            self.labels.resize_with(files.len(), String::new);
-            std::thread::scope(|threads| {
-                let chunk = files.len().div_ceil(2);
-                for (files, labels) in files.chunks(chunk).zip(self.labels.chunks_mut(chunk)) {
-                    threads.spawn(move || {
-                        for (file, label) in files.iter().zip(labels) {
-                            *label = file.search_label();
-                        }
-                    });
-                }
-                if sort {
-                    Self::sort(&mut self.order, files, by_path);
-                }
-            });
-        } else {
-            if sort {
-                Self::sort(&mut self.order, files, by_path);
-            }
-            if build_labels {
-                self.labels = files.iter().map(File::search_label).collect();
-            }
+        let same_order = self.view.included.len() == files.len() && self.by_path == by_path;
+        if !same_order {
+            self.unfiltered = None;
+        } else if query.is_empty()
+            && let Some(all) = &self.unfiltered
+        {
+            self.query.clear();
+            self.view = all.clone();
+            return all.clone();
         }
-        self.by_path = by_path;
+        // Narrowing a query can only remove rows. Reuse their existing
+        // order. When the sort changes, filter first and sort only matches.
+        let candidates = if same_order && query.contains(&self.query) {
+            Some(&self.view)
+        } else {
+            self.unfiltered.as_ref()
+        };
         let mut view = FileView {
             included: vec![false; files.len()],
             ..Default::default()
         };
-        for &i in &self.order {
-            if query.is_empty() || self.labels[i].contains(&query) {
+        // Keep a single scratch buffer instead of a lowercase copy of each
+        // path. Non-ASCII names and renames use the same label as the UI.
+        let mut scratch = String::new();
+        let include = |i: usize| {
+            let f = &files[i];
+            let matches = if query.is_empty() {
+                true
+            } else if f.old.is_none() && f.path.is_ascii() {
+                scratch.clear();
+                scratch.push_str(&f.path);
+                scratch.make_ascii_lowercase();
+                scratch.contains(&query)
+            } else {
+                f.search_label().contains(&query)
+            };
+            if matches {
                 view.included[i] = true;
                 view.rows.push(i);
                 if files[i].code == 'U' {
                     view.conflicts.push(i);
                 }
             }
+        };
+        if let Some(previous) = candidates {
+            previous.rows.iter().copied().for_each(include);
+        } else {
+            (0..files.len()).for_each(include);
+            Self::sort(&mut view.rows, files, by_path);
         }
         self.query = query;
+        self.by_path = by_path;
         self.view = Arc::new(view);
+        if self.query.is_empty() {
+            self.unfiltered = Some(self.view.clone());
+        }
         self.view.clone()
     }
 }
+pub const ASYNC_FILES: usize = 16_384;
+pub type PendingViews = std::sync::mpsc::Receiver<[FileIndex; 2]>;
+
 impl State {
+    // Only one job per snapshot. While it runs we coalesce changes to the
+    // latest query and never expose stale results to the staging buttons.
+    pub fn prepare_views(&mut self, ui: &mut Ui<'_>) -> bool {
+        use std::sync::mpsc;
+        if let Some(rx) = &self.pending_views {
+            match rx.try_recv() {
+                Ok(indices) => self.indices = indices,
+                Err(mpsc::TryRecvError::Empty) => return false,
+                Err(mpsc::TryRecvError::Disconnected) => self.indices = Default::default(),
+            }
+            self.pending_views = None;
+        }
+        let status = &self.repo.status;
+        let sizes = [status.work.len(), status.staged.len()];
+        if sizes.iter().sum::<usize>() < ASYNC_FILES {
+            return true;
+        }
+        let query = self.editor.search.trim().to_lowercase();
+        let by_path = self.editor.by_path;
+        if self
+            .indices
+            .iter()
+            .zip(sizes)
+            .all(|(index, len)| index.ready(len, &query, by_path))
+        {
+            if self.selected.is_none() && !self.busy() {
+                for (i, source) in [Source::Work, Source::Index].into_iter().enumerate() {
+                    if let Some(&n) = self.indices[i].view.rows.first() {
+                        self.choose(source, n);
+                        break;
+                    }
+                }
+            }
+            return true;
+        }
+        let status = status.clone();
+        let (tx, rx) = mpsc::channel();
+        self.pending_views = Some(rx);
+        let mut indices = std::mem::take(&mut self.indices);
+        let wake = ui.waker();
+        std::thread::spawn(move || {
+            indices[0].view(&status.work, &query, by_path);
+            indices[1].view(&status.staged, &query, by_path);
+            if tx.send(indices).is_ok() {
+                wake.wake();
+            }
+        });
+        false
+    }
     pub fn file_view(&mut self, source: &Source) -> Arc<FileView> {
         let (cache, files) = match source {
             Source::Work => (&mut self.indices[0], &self.repo.status.work),
@@ -586,8 +648,9 @@ fn diff(ui: &mut Ui<'_>, s: &mut State) {
     );
     ui.key(key, |ui| {
         let view_width = (ui.available_width() - 9.).max(260.);
-        let min_width = patch.max_width.min(16384) as f32 * if editable { 7. } else { 8. }
-            + if editable { 96. } else { 135. };
+        let font = cpui::Font::mono(if editable { 12. } else { 13. });
+        let cell = ui.font_system().measure(font, "0000000000").max(10.) / 10.;
+        let min_width = patch.max_width as f32 * cell + if editable { 110. } else { 150. };
         let offset = ui.local("diff-x", || 0.);
         let (_, scroll) = ui.scroll().both_axes().fill().children_with_response(|ui| {
             ui.column().fill().min_w(min_width).children(|ui| {
@@ -687,7 +750,22 @@ fn diff(ui: &mut Ui<'_>, s: &mut State) {
                                         });
                                 }
                                 ui.text(line.kind).w(10).text_color(fg);
-                                ui.text(&line.text).text_color(fg).selectable();
+                                // Slice only single-byte monospaced rows. Keep Unicode
+                                // shaping and the full copy/apply data untouched.
+                                let body = &line.text;
+                                if body.len() > 1024 && body.is_ascii() {
+                                    let first = ((offset / cell) as usize)
+                                        .saturating_sub(48)
+                                        .min(body.len());
+                                    let end = (first + (view_width / cell).ceil() as usize + 80)
+                                        .min(body.len());
+                                    ui.text(&body[first..end])
+                                        .ml(first as f32 * cell)
+                                        .text_color(fg)
+                                        .selectable();
+                                } else {
+                                    ui.text(body).text_color(fg).selectable();
+                                }
                             });
                     });
             });

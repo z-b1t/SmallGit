@@ -175,17 +175,20 @@ fn work_file(git: &Git, path: &str) -> git::Result<PathBuf> {
     Ok(path)
 }
 
-fn blob(git: &Git, spec: &str) -> git::Result<Vec<u8>> {
-    git.read(&["cat-file", "blob", spec])
-}
-
-fn snapshot(temp: &TempDir, label: &str, name: &str, bytes: &[u8]) -> git::Result<PathBuf> {
+fn snapshot(temp: &TempDir, label: &str, name: &str) -> git::Result<PathBuf> {
     let name = Path::new(name).file_name().ok_or("无效文件名")?;
     let dir = temp.path().join(label);
     fs::create_dir(&dir).map_err(|e| e.to_string())?;
-    let file = dir.join(name);
-    fs::write(&file, bytes).map_err(|e| e.to_string())?;
-    Ok(file)
+    Ok(dir.join(name))
+}
+
+fn export(git: &Git, path: &Path, blob: Option<git::Blob>) -> git::Result<()> {
+    match blob {
+        Some(blob) => git.export_blob(blob, path),
+        None => fs::File::create_new(path)
+            .map(|_| ())
+            .map_err(|e| e.to_string()),
+    }
 }
 
 pub(super) fn pair(
@@ -194,39 +197,36 @@ pub(super) fn pair(
     file: &File,
     temp: &TempDir,
 ) -> git::Result<[PathBuf; 2]> {
-    let path = &file.path;
-    let old = file.old.as_ref().unwrap_or(path);
-    let before = if matches!(file.code, 'A' | '?') {
-        Vec::new()
-    } else {
-        match src {
-            Source::Work => blob(git, &format!(":0:{old}"))?,
-            Source::Index => blob(git, &format!("HEAD:{old}"))?,
-            Source::History {
-                parent: Some(base), ..
-            } => blob(git, &format!("{base}:{old}"))?,
-            Source::History { parent: None, .. } => Vec::new(),
+    use std::io::Read;
+    const LARGE: &str = "文件超过 48 MiB，已跳过外部比较。";
+    let work = if matches!(src, Source::Work) && file.code != 'D' {
+        let f = fs::File::open(work_file(git, &file.path)?).map_err(|e| e.to_string())?;
+        if f.metadata().map_err(|e| e.to_string())?.len() > git::EXTERNAL_BYTES {
+            return Err(LARGE.into());
         }
-    };
-    let after = if file.code == 'D' {
-        Vec::new()
+        Some(f)
     } else {
-        match src {
-            Source::Work => {
-                let file = work_file(git, path)?;
-                if file.metadata().map_err(|e| e.to_string())?.len() > 48 * 1024 * 1024 {
-                    return Err("文件超过 48 MiB，已跳过外部比较。".into());
-                }
-                fs::read(file).map_err(|e| e.to_string())?
-            }
-            Source::Index => blob(git, &format!(":0:{path}"))?,
-            Source::History { oid, .. } => blob(git, &format!("{oid}:{path}"))?,
-        }
+        None
     };
-    Ok([
-        snapshot(temp, "before", old, &before)?,
-        snapshot(temp, "after", path, &after)?,
-    ])
+    let blobs = git.blobs(src.objects(file))?;
+    if blobs.iter().flatten().any(|b| b.size > git::EXTERNAL_BYTES) {
+        return Err(LARGE.into());
+    }
+    let [before, after] = blobs;
+    let left = snapshot(temp, "before", file.old.as_ref().unwrap_or(&file.path))?;
+    let right = snapshot(temp, "after", &file.path)?;
+    export(git, &left, before)?;
+    if let Some(f) = work {
+        let mut out = fs::File::create_new(&right).map_err(|e| e.to_string())?;
+        let n = std::io::copy(&mut f.take(git::EXTERNAL_BYTES + 1), &mut out)
+            .map_err(|e| e.to_string())?;
+        if n > git::EXTERNAL_BYTES {
+            return Err(LARGE.into());
+        }
+    } else {
+        export(git, &right, after)?;
+    }
+    Ok([left, right])
 }
 
 pub(super) fn conflict(git: &Git, file: &File, temp: &TempDir) -> git::Result<Command> {
@@ -245,11 +245,11 @@ pub(super) fn conflict(git: &Git, file: &File, temp: &TempDir) -> git::Result<Co
                 .split_terminator('\0')
                 .filter_map(|s| s.split_once('\t'))
                 .find(|(meta, _)| meta.split_whitespace().nth(2) == Some(stage.as_str()));
-            let bytes = match entry {
-                Some(_) => blob(git, &format!(":{stage}:{}", file.path))?,
-                None => Vec::new(),
-            };
-            files.push((token, snapshot(temp, &stage, &file.path, &bytes)?));
+            let name = entry.map(|_| format!(":{stage}:{}", file.path));
+            let [blob] = git.blobs([name])?;
+            let copy = snapshot(temp, &stage, &file.path)?;
+            export(git, &copy, blob)?;
+            files.push((token, copy));
         }
     }
     for arg in args.lines().map(str::trim).filter(|a| !a.is_empty()) {

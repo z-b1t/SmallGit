@@ -1,4 +1,6 @@
 mod actions;
+mod blob;
+pub use blob::{Blob, EXTERNAL_BYTES};
 mod identity;
 mod operations;
 mod patch;
@@ -12,10 +14,11 @@ pub use identity::Identity;
 pub use operations::DiscardPlan;
 pub use patch::{Hunk, HunkOp, Patch, Source};
 pub use process::{Git, Result};
-pub use status::{File, Head, Status};
+pub use status::{File, Head, Status, StatusSummary};
 use std::{collections::HashMap, path::PathBuf};
 
 pub const PAGE: usize = 200;
+pub const PRELOAD_FULL: &str = "预加载已达到缓存上限";
 pub fn short(id: &str) -> &str {
     id.get(..8).unwrap_or(id)
 }
@@ -42,8 +45,28 @@ pub struct Commit {
     pub author: String,
     pub date: String,
     pub labels: Vec<usize>,
-    pub search: String,
     pub graph: graph::Row,
+}
+impl Commit {
+    // Preserve searches spanning fields without storing a second lowercased
+    // copy of every loaded commit when no search is active.
+    pub fn matches(&self, query: &str, scratch: &mut String) -> bool {
+        if query.is_empty() || self.oid.contains(query) {
+            return true;
+        }
+        scratch.clear();
+        scratch.push_str(&self.oid);
+        scratch.push(' ');
+        scratch.push_str(&self.author);
+        scratch.push(' ');
+        scratch.push_str(&self.subject);
+        if scratch.is_ascii() {
+            scratch.make_ascii_lowercase();
+            scratch.contains(query)
+        } else {
+            scratch.to_lowercase().contains(query)
+        }
+    }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Scope {
@@ -66,7 +89,7 @@ pub struct Repo {
     pub author: String,
     pub recent_messages: Vec<String>,
     pub root: PathBuf,
-    pub status: Status,
+    pub status: std::sync::Arc<Status>,
     pub refs: Vec<Reference>,
     pub remotes: Vec<String>,
     pub log: Vec<Commit>,
@@ -243,6 +266,13 @@ impl Git {
         self.load_with_scope(|_| scope)
     }
     pub fn load_with_scope(&self, select: impl FnOnce(&std::path::Path) -> Scope) -> Result<Repo> {
+        self.load_bounded(select, usize::MAX)
+    }
+    pub fn load_bounded(
+        &self,
+        select: impl FnOnce(&std::path::Path) -> Scope,
+        budget: usize,
+    ) -> Result<Repo> {
         let dir = self.text(&["rev-parse", "--show-toplevel"])?;
         if dir.is_empty() {
             return Err("请选择包含工作区的 Git 仓库".into());
@@ -256,7 +286,7 @@ impl Git {
         // Independent reads run in three bounded lanes. Only the message log
         // depends on status, and the history scope depends on the refs.
         let ((status, recent_messages), refs, remotes, author) = std::thread::scope(|threads| {
-            let metadata = threads.spawn(|| repo.metadata());
+            let metadata = threads.spawn(|| repo.metadata(budget));
             let refs = threads.spawn(|| repo.refs());
             let remotes = repo.text(&["remote"])?;
             let author = repo
@@ -283,7 +313,7 @@ impl Git {
             author,
             recent_messages,
             root: repo.root.clone(),
-            status,
+            status: status.into(),
             refs,
             remotes,
             log: Vec::new(),
@@ -300,8 +330,8 @@ impl Git {
         data.apply_page(page);
         Ok(data)
     }
-    fn metadata(&self) -> Result<(Status, Vec<String>)> {
-        let status = self.status()?;
+    fn metadata(&self, budget: usize) -> Result<(Status, Vec<String>)> {
+        let status = self.status_with_budget(budget)?;
         let recent_messages = if status.head.oid.is_empty() {
             Vec::new()
         } else {
@@ -334,16 +364,41 @@ impl Git {
             return self.history(&scope, &head, &refs, None);
         }
         std::thread::scope(|threads| {
-            let status = threads.spawn(|| self.status());
+            // Check the HEAD identity, including detached HEAD, without
+            // enumerating the working tree again for each log page.
+            let current_head = threads.spawn(|| {
+                if head.oid.is_empty() {
+                    self.status().map(|s| s.head)
+                } else {
+                    self.history_head()
+                }
+            });
             let current_refs = threads.spawn(|| self.refs());
             let page = self.history(&scope, &head, &refs, cursor);
-            if status.join().map_err(|_| "读取状态失败")??.head != head
+            if current_head.join().map_err(|_| "读取状态失败")?? != head
                 || current_refs.join().map_err(|_| "读取引用失败")?? != refs
             {
                 return Ok(None);
             }
             page
         })
+    }
+    fn history_head(&self) -> Result<Head> {
+        let oid = self.text(&["rev-parse", "--verify", "HEAD"])?;
+        let raw = self.run(&["symbolic-ref", "-q", "HEAD"], None, 65536, true)?;
+        let full = std::str::from_utf8(&raw)
+            .map_err(|_| "无法读取分支名称")?
+            .trim_end();
+        let mut head = Head {
+            oid,
+            branch: full
+                .strip_prefix("refs/heads/")
+                .unwrap_or_default()
+                .to_owned(),
+            ..Default::default()
+        };
+        self.read_markers(&mut head)?;
+        Ok(head)
     }
     fn history(
         &self,
@@ -388,16 +443,53 @@ impl Git {
             }
         }
         args.push("--");
-        let bytes = self.read(&args)?;
-        let output = String::from_utf8_lossy(&bytes);
-        let mut fields = output.split_terminator('\0');
-        if let Some(cursor) = &cursor {
-            // The overlap contains the same five NUL-delimited fields as a
-            // normal record. Consume the complete record before parsing rows.
-            if fields.next() != Some(cursor.last.as_str()) || fields.nth(3).is_none() {
-                return Ok(None);
+        let boundary = cursor.as_ref().map(|c| c.last.clone());
+        let rows = self.stream(&args, move |pipe| {
+            let mut reader = std::io::BufReader::with_capacity(64 * 1024, pipe);
+            let mut buf = Vec::new();
+            let mut log = Vec::with_capacity(limit.min(65536));
+            let mut overlap = boundary;
+            let mut valid = true;
+            let mut more = false;
+            while status::record(&mut reader, &mut buf)? {
+                let oid = String::from_utf8_lossy(&buf).into_owned();
+                let mut field = || -> Result<String> {
+                    if !status::record(&mut reader, &mut buf)? {
+                        return Err("Git 历史输出不完整".into());
+                    }
+                    Ok(String::from_utf8_lossy(&buf).into_owned())
+                };
+                let parents = field()?;
+                let author = field()?;
+                let mut date = field()?;
+                let subject = field()?;
+                if let Some(last) = overlap.take() {
+                    valid = last == oid;
+                    continue;
+                }
+                if log.len() == limit {
+                    more = true;
+                    continue;
+                }
+                let mut parents: Vec<_> = parents.split_whitespace().map(str::to_owned).collect();
+                parents.shrink_to_fit();
+                if date.is_char_boundary(16) {
+                    date.truncate(16);
+                }
+                log.push(Commit {
+                    oid,
+                    parents,
+                    author,
+                    date,
+                    subject,
+                    ..Default::default()
+                });
             }
-        }
+            Ok((valid && overlap.is_none()).then_some((log, more)))
+        })?;
+        let Some((mut log, more)) = rows else {
+            return Ok(None);
+        };
         let mut labels = HashMap::<&str, Vec<usize>>::new();
         for (i, r) in refs.iter().enumerate() {
             if r.group != 2 || scope.remote {
@@ -410,34 +502,8 @@ impl Git {
                 }
             }
         }
-        let mut log = Vec::new();
-        let mut more = false;
-        let bad = "Git 历史输出不完整";
-        while let Some(id) = fields.next() {
-            if log.len() == limit {
-                more = true;
-                break;
-            }
-            let parents = fields
-                .next()
-                .ok_or(bad)?
-                .split_whitespace()
-                .map(str::to_owned)
-                .collect();
-            let author = fields.next().ok_or(bad)?.to_owned();
-            let date = fields.next().ok_or(bad)?.chars().take(16).collect();
-            let subject = fields.next().ok_or(bad)?.to_owned();
-            let search = format!("{id} {author} {subject}").to_lowercase();
-            log.push(Commit {
-                oid: id.into(),
-                parents,
-                author,
-                date,
-                subject,
-                labels: labels.remove(id).unwrap_or_default(),
-                search,
-                ..Default::default()
-            });
+        for row in &mut log {
+            row.labels = labels.remove(row.oid.as_str()).unwrap_or_default();
         }
         let append = cursor.is_some();
         let mut layout = cursor

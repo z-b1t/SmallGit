@@ -311,3 +311,24 @@ fn external_comparison_uses_selected_versions_and_conflicts_pass_separate_argume
         "My Terminal.exe"
     );
 }
+
+#[test]
+fn compare_rejects_oversized_versions_before_writing_snapshots() {
+    let (_tmp, g) = fixture();
+    let name = "file.dat";
+    fs::File::create(g.root.join(name))
+        .unwrap()
+        .set_len(git::EXTERNAL_BYTES + 1)
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let check = |file: &File| {
+        let err = external::pair(&g, &Source::Work, file, &dir).unwrap_err();
+        assert!(err.contains("48 MiB"), "{err}");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    };
+    check(&g.status().unwrap().work[0]);
+    g.read(&["add", "--", name]).unwrap();
+    fs::write(g.root.join(name), "small").unwrap();
+    check(&g.status().unwrap().work[0]);
+    assert_eq!(fs::read(g.root.join(name)).unwrap(), b"small");
+}

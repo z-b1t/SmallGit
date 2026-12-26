@@ -105,12 +105,15 @@ impl Git {
         }
         let mut git = self.clone();
         git.root = parent.into();
-        git.read(&[
-            "clone",
-            "--",
-            url,
-            dest.to_str().ok_or("目标路径编码不受支持")?,
-        ])?;
+        git.write(
+            &[
+                "clone",
+                "--",
+                url,
+                dest.to_str().ok_or("目标路径编码不受支持")?,
+            ],
+            None,
+        )?;
         git.root = dest.into();
         git.load(self.settings.scope())
             .map_err(|e| format!("已克隆到 {}，打开失败。\n{e}", dest.display()))
@@ -146,7 +149,7 @@ impl Git {
         if !now.work.contains(&plan.file) || self.discard_snapshot(&plan.file)? != *plan {
             return Err("文件内容或暂存区已变化，已停止丢弃。请检查最新差异。".into());
         }
-        self.read(&["restore", "--worktree", "--", &plan.file.path])?;
+        self.write(&["restore", "--worktree", "--", &plan.file.path], None)?;
         Ok(())
     }
 
@@ -170,15 +173,18 @@ impl Git {
             super::MergeMode::FastForwardOnly => "--ff-only",
             super::MergeMode::NoFastForward => "--no-ff",
         };
-        if let Err(err) = self.read(&[
-            "merge",
-            "--no-edit",
-            "--no-autostash",
-            "--no-overwrite-ignore",
-            mode,
-            "--",
-            &source.key,
-        ]) {
+        if let Err(err) = self.write(
+            &[
+                "merge",
+                "--no-edit",
+                "--no-autostash",
+                "--no-overwrite-ignore",
+                mode,
+                "--",
+                &source.key,
+            ],
+            None,
+        ) {
             if self.status()?.head.merge.is_some() {
                 return Err(format!(
                     "合并尚未完成。请在外部编辑器解决冲突，逐个暂存后提交，或点击“中止合并”。\n{err}"
@@ -200,7 +206,7 @@ impl Git {
         if !message.trim().is_empty() {
             args.extend(["-m", message.trim()]);
         }
-        self.read(&args)?;
+        self.write(&args, None)?;
         Ok(())
     }
     pub(super) fn apply_stash(&self, now: &Status, entry: &Reference, index: bool) -> Result<()> {
@@ -216,7 +222,7 @@ impl Git {
         }
         // A second process can change stash@{n} between validation and execution.
         args.push(&entry.oid);
-        self.read(&args)
+        self.write(&args, None)
             .map_err(|e| format!("未能完整恢复，原贮藏已保留。请检查文件状态及冲突。\n{e}"))?;
         Ok(())
     }

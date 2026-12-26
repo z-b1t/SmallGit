@@ -48,7 +48,14 @@ fn restarting_preserves_order_selection_and_explicit_closures() {
     w.click_control(Role::Label, "项目 二");
     w.app.state.draft = "本次会话的草稿".into();
     assert_eq!(titles(&w), ["TapTap", "项目 二", "第三个"]);
-    exit(w);
+    assert!(!w.app.close_requested(cpui::Window::MAIN));
+    w.frame();
+    w.click_control(Role::Button, "取消");
+    assert_eq!(w.app.state.draft, "本次会话的草稿");
+    assert!(!w.app.close_requested(cpui::Window::MAIN));
+    w.frame();
+    w.click_control(Role::Button, "仍然退出");
+    drop(w);
 
     let mut w = launch(&dir, None);
     assert_eq!(titles(&w), ["TapTap", "项目 二", "第三个"]);

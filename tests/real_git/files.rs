@@ -217,7 +217,7 @@ fn batch_staging_and_message_only_amend() {
         &g,
         Action::Commit {
             message: "修改说明".into(),
-            index: vec![],
+            index: Default::default(),
             options: CommitOptions {
                 amend: true,
                 ..Default::default()
@@ -376,4 +376,155 @@ fn oversized_preview_returns_a_note_and_does_not_affect_following_commands() {
     assert!(patch.note.contains("2 MiB"));
     assert!(patch.lines.is_empty());
     assert_eq!(g.status().unwrap().work, [file]);
+}
+
+#[test]
+fn directory_replacements_never_include_unselected_paths() {
+    let tmp = Fixture::new();
+    let g = tmp.repo();
+    change(&g, "a", "old");
+    fs::remove_file(g.root.join("a")).unwrap();
+    fs::create_dir(g.root.join("a")).unwrap();
+    write(&g, "a/other", "new");
+    let s = g.status().unwrap();
+    for f in &s.work {
+        assert!(
+            g.execute(
+                &s.head,
+                &Action::Stage {
+                    file: Some(f.clone()),
+                    add: true
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            g.execute(
+                &s.head,
+                &Action::StageMany {
+                    files: vec![f.clone()],
+                    add: true
+                }
+            )
+            .is_err()
+        );
+    }
+    assert!(g.status().unwrap().staged.is_empty());
+    act(
+        &g,
+        Action::StageMany {
+            files: s.work,
+            add: true,
+        },
+    );
+    let s = g.status().unwrap();
+    assert_eq!(s.staged.len(), 2);
+    for f in &s.staged {
+        assert!(
+            g.execute(
+                &s.head,
+                &Action::Stage {
+                    file: Some(f.clone()),
+                    add: false
+                }
+            )
+            .is_err()
+        );
+    }
+    assert_eq!(g.status().unwrap().index, s.index);
+    act(
+        &g,
+        Action::StageMany {
+            files: s.staged,
+            add: false,
+        },
+    );
+    assert!(g.status().unwrap().staged.is_empty());
+}
+
+#[test]
+fn commit_with_large_summary_is_reported_as_success() {
+    use std::fmt::Write;
+    let tmp = Fixture::new();
+    let g = tmp.repo();
+    let hash = String::from_utf8(
+        g.run(&["hash-object", "-w", "--stdin"], Some(b"x"), 128, false)
+            .unwrap(),
+    )
+    .unwrap();
+    let mut input = String::new();
+    for i in 0..12_000 {
+        writeln!(input,"100644 {}\tAssets/Characters/Animations/VeryLongNameForTesting/AnimationClip_{i:06}.prefab.meta",hash.trim()).unwrap();
+    }
+    g.run(
+        &["update-index", "--index-info"],
+        Some(input.as_bytes()),
+        1024,
+        false,
+    )
+    .unwrap();
+    commit(&g, "bulk");
+    assert_eq!(g.text(&["log", "-1", "--format=%s"]).unwrap(), "bulk");
+    assert!(g.status().unwrap().staged.is_empty());
+}
+
+#[test]
+fn preview_checks_both_versions_including_deleted_files() {
+    let t = Fixture::new();
+    let g = t.repo();
+    let name = "大 文件 [1].txt";
+    let check = |source, file: &File| {
+        let p = g.patch(&source, file).unwrap();
+        assert!(p.note.contains("8 MiB"), "{}", p.note);
+        assert!(p.lines.is_empty());
+    };
+    fs::write(g.root.join(name), vec![b'a'; 8 * 1024 * 1024 + 1]).unwrap();
+    check(Source::Work, &g.status().unwrap().work[0]);
+    stage(&g, true);
+    check(Source::Index, &g.status().unwrap().staged[0]);
+    commit(&g, "big");
+    let first = g.status().unwrap().head.oid;
+    check(
+        Source::History {
+            oid: first.clone(),
+            parent: None,
+        },
+        &g.files(&first, None).unwrap()[0],
+    );
+    write(&g, name, "tiny");
+    check(Source::Work, &g.status().unwrap().work[0]);
+    fs::remove_file(g.root.join(name)).unwrap();
+    check(Source::Work, &g.status().unwrap().work[0]);
+    stage(&g, true);
+    check(Source::Index, &g.status().unwrap().staged[0]);
+    commit(&g, "delete");
+    let last = g.status().unwrap().head.oid;
+    check(
+        Source::History {
+            oid: last.clone(),
+            parent: Some(first.clone()),
+        },
+        &g.files(&last, Some(&first)).unwrap()[0],
+    );
+}
+
+#[test]
+fn summary_counts_each_path_once_and_budget_never_installs_partial_results() {
+    let t = Fixture::new();
+    let g = t.repo();
+    change(&g, "original", "initial\n");
+    g.read(&["mv", "original", "renamed"]).unwrap();
+    write(&g, "renamed", "edited after staging\n");
+    write(&g, "additional", "new");
+    let s = g.summary().unwrap();
+    assert_eq!((s.changes, s.untracked), (1, 1));
+    assert_eq!(s, StatusSummary::from_status(&g.status().unwrap()));
+    assert_eq!(
+        g.load_bounded(|_| Scope::default(), 128).unwrap_err(),
+        PRELOAD_FULL
+    );
+    let repo = g.load(Scope::default()).unwrap();
+    assert_eq!(repo.status.work.len(), 2);
+    assert_eq!(repo.status.staged.len(), 1);
+    assert!(repo.log[0].matches("测试 initial", &mut String::new()));
 }

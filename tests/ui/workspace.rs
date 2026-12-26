@@ -145,7 +145,7 @@ fn file_views_are_invalidated_even_when_the_file_count_stays_the_same() {
     let mut state = State::default();
     state.editor.search = "OLD".into();
     let mut repo = Repo::default();
-    repo.status.work.push(File {
+    Arc::get_mut(&mut repo.status).unwrap().work.push(File {
         code: 'R',
         path: "after".into(),
         old: Some("old".into()),
@@ -159,7 +159,7 @@ fn file_views_are_invalidated_even_when_the_file_count_stays_the_same() {
     ));
     assert!(state.file_view(&Source::Index).rows.is_empty());
     let mut repo = Repo::default();
-    repo.status.work.push(File {
+    Arc::get_mut(&mut repo.status).unwrap().work.push(File {
         code: 'M',
         path: "other".into(),
         old: None,
@@ -177,7 +177,7 @@ fn file_views_are_invalidated_even_when_the_file_count_stays_the_same() {
 #[test]
 fn large_first_search_preserves_indices_across_sort_and_filter_changes() {
     let mut state = State::default();
-    state.repo.status.work = (0..16_385)
+    Arc::get_mut(&mut state.repo.status).unwrap().work = (0..16_385)
         .map(|i| File {
             code: 'M',
             path: format!("dir/{:05}", 16_385 - i),
@@ -191,4 +191,66 @@ fn large_first_search_preserves_indices_across_sort_and_filter_changes() {
     assert_eq!(state.file_view(&Source::Work).rows, [42, 16_380]);
     state.editor.search = "dir/00001".into();
     assert_eq!(state.file_view(&Source::Work).rows, [16_384]);
+    state.editor.search.clear();
+    let all = state.file_view(&Source::Work);
+    assert_eq!(all.rows.len(), 16_385);
+    state.editor.search = "dir/0000".into();
+    assert_eq!(state.file_view(&Source::Work).rows.len(), 9);
+    state.editor.search = "dir/00002".into();
+    assert_eq!(state.file_view(&Source::Work).rows, [16_383]);
+    state.editor.search.clear();
+    assert!(Arc::ptr_eq(&all, &state.file_view(&Source::Work)));
+}
+
+#[test]
+fn latest_query_and_snapshot_win_while_indexing_large_lists() {
+    let (_tmp, g) = fixture();
+    let mut w = WindowTest {
+        app: Desktop::new(Some(g.root.clone())),
+        ctx: Context::new(theme()),
+        screen: Offscreen::new(1280., 800., 1.).unwrap(),
+    };
+    w.wait();
+    let repo = |name: &str| {
+        let mut repo = Repo {
+            root: g.root.clone(),
+            ..Default::default()
+        };
+        let status = Arc::get_mut(&mut repo.status).unwrap();
+        status.work = (0..20_000)
+            .rev()
+            .map(|i| File {
+                path: format!("{name}/{i:05}"),
+                code: 'U',
+                old: None,
+            })
+            .collect();
+        repo
+    };
+    w.app.state.editor.search = "first".into();
+    w.app.state.install(repo("first"), Focus::Keep);
+    w.frame();
+    assert!(w.app.state.pending_views.is_some());
+    w.app.state.install(repo("second"), Focus::Keep);
+    w.frame();
+    w.app.state.editor.search = "second/19".into();
+    w.app.state.editor.by_path = true;
+    w.frame();
+    w.app.state.editor.search = "SECOND/19999".into();
+    w.app.state.select(None);
+    let start = Instant::now();
+    loop {
+        w.frame();
+        if w.app.state.pending_views.is_none() {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    w.wait();
+    assert_eq!(w.app.state.selected_file().unwrap().path, "second/19999");
+    assert_eq!(w.app.state.file_view(&Source::Work).rows, [0]);
+    w.app.state.files = Vec::with_capacity(250_000);
+    w.app.state.select(None);
+    assert_eq!(w.app.state.files.capacity(), 0);
 }

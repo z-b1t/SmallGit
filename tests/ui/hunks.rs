@@ -62,7 +62,7 @@ fn hunk_buttons_stay_visible_when_scrolling_wide_diffs() {
     let (_tmp, g) = fixture();
     g.read(&["config", "core.autocrlf", "true"]).unwrap();
     let path = g.root.join("script.cs");
-    let long = "x".repeat(230);
+    let long = format!("{}END_MARKER", "x".repeat(15_900));
     let before = format!("class Item {{\r\n    // {long}\r\n    int count = 1;\r\n}}\r\n");
     fs::write(&path, &before).unwrap();
     g.read(&["add", "script.cs"]).unwrap();
@@ -91,10 +91,23 @@ fn hunk_buttons_stay_visible_when_scrolling_wide_diffs() {
     let original_x = button_x(&w);
     assert!(original_x > 800. && original_x < 930.);
     w.ctx.input.pointer = Some((812., 265. + TITLE_HEIGHT as f32));
-    w.ctx.input.scroll_x = 650.;
+    w.ctx.input.scroll_x = 250_000.;
     w.frame();
     w.settle();
     w.screenshot("hunk-scrolled");
+    assert!(w.ctx.accessibility().nodes.iter().any(|(_, node)| {
+        node.value()
+            .or(node.label())
+            .is_some_and(|s| s.ends_with("END_MARKER") && s.len() < 1024)
+    }));
+    assert!(
+        w.app
+            .state
+            .patch
+            .lines
+            .iter()
+            .any(|line| line.text.ends_with(&long))
+    );
     assert!((original_x - button_x(&w)).abs() < 2.);
     w.click_control(Role::Button, "暂存区块");
     assert_eq!(g.status().unwrap().staged.len(), 1);

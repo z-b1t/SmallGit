@@ -1,7 +1,7 @@
 use std::{
     io::{Read, Write},
     path::PathBuf,
-    process::{Command, Stdio},
+    process::{ChildStdout, Command, ExitStatus, Stdio},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -34,6 +34,7 @@ mod process_group {
         fn WaitForSingleObject(handle: RawHandle, timeout: u32) -> u32;
         fn CreateJobObjectW(attributes: *const std::ffi::c_void, name: *const u16) -> RawHandle;
         fn AssignProcessToJobObject(job: RawHandle, process: RawHandle) -> i32;
+        fn CancelSynchronousIo(handle: RawHandle) -> i32;
         fn TerminateJobObject(job: RawHandle, code: u32) -> i32;
     }
 
@@ -54,6 +55,12 @@ mod process_group {
     pub fn stop(job: &OwnedHandle) -> bool {
         // SAFETY: only the live private job created for this child is supplied.
         unsafe { TerminateJobObject(job.as_raw_handle(), 1) != 0 }
+    }
+    pub fn interrupt<T>(worker: &std::thread::JoinHandle<T>) {
+        // SAFETY: this is our pipe worker's live thread handle.
+        unsafe {
+            CancelSynchronousIo(worker.as_raw_handle());
+        }
     }
     pub fn wait_for_exit(child: &Child) {
         // SAFETY: child owns the process handle throughout this bounded wait.
@@ -118,11 +125,20 @@ impl Git {
     }
     pub fn text(&self, args: &[&str]) -> Result<String> {
         let bytes = self.read(args)?;
-        Ok(String::from_utf8(bytes)
-            .map_err(|_| "Git 返回了不支持的路径编码")?
-            .trim_end_matches(['\r', '\n'])
-            .to_owned())
+        let mut text = String::from_utf8(bytes).map_err(|_| "Git 返回了不支持的路径编码")?;
+        text.truncate(text.trim_end_matches(['\r', '\n']).len());
+        Ok(text)
     }
+
+    // Writers need an exit status and bounded diagnostics, never a complete
+    // copy of their progress log. Keep draining both pipes, including hooks.
+    pub(super) fn write(&self, args: &[&str], input: Option<Vec<u8>>) -> Result<()> {
+        let (status, out, err) = self.invoke(args, input, |pipe| {
+            read_pipe(pipe, 64 * 1024, true).map_err(|e| e.to_string())
+        })?;
+        check_exit(args, status, &out, &err, false)
+    }
+
     pub fn run(
         &self,
         args: &[&str],
@@ -130,6 +146,36 @@ impl Git {
         limit: usize,
         allow_exit_one: bool,
     ) -> Result<Vec<u8>> {
+        let preview = limit == PATCH_LIMIT && matches!(args.first(), Some(&"diff" | &"diff-tree"));
+        let (status, out, err) = self.invoke(args, input.map(<[u8]>::to_vec), move |pipe| {
+            read_pipe(pipe, limit, !preview).map_err(|e| e.to_string())
+        })?;
+        if preview && out.len() > limit {
+            return Ok(out);
+        }
+        check_exit(args, status, &out, &err, allow_exit_one)?;
+        if out.len() > limit {
+            return Err("Git 输出过大，请缩小仓库或历史范围后重试".into());
+        }
+        Ok(out)
+    }
+
+    pub(super) fn stream<T: Send + 'static>(
+        &self,
+        args: &[&str],
+        consume: impl FnOnce(ChildStdout) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let (status, out, err) = self.invoke(args, None, consume)?;
+        check_exit(args, status, &[], &err, false)?;
+        Ok(out)
+    }
+
+    fn invoke<T: Send + 'static>(
+        &self,
+        args: &[&str],
+        input: Option<Vec<u8>>,
+        consume: impl FnOnce(ChildStdout) -> Result<T> + Send + 'static,
+    ) -> Result<(ExitStatus, T, Vec<u8>)> {
         if self.cancel.load(Ordering::Relaxed) {
             return Err("已取消操作".into());
         }
@@ -184,19 +230,9 @@ impl Git {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x08000000);
         }
-        let mut child = cmd
+        let child = cmd
             .spawn()
             .map_err(|e| format!("无法启动 Git，请检查 Git 是否已安装及仓库路径是否有效。{e}"))?;
-        #[cfg(windows)]
-        let group = process_group::attach(&child);
-        let out = child.stdout.take().unwrap();
-        let err = child.stderr.take().unwrap();
-        // Only read-only previews may close stdout early. Writers and their
-        // hooks must be allowed to finish even if their output is oversized.
-        let preview = limit == PATCH_LIMIT && matches!(args.first(), Some(&"diff" | &"diff-tree"));
-        let stdout = thread::spawn(move || read_pipe(out, limit, !preview));
-        let stderr = thread::spawn(move || read_pipe(err, 64 * 1024, true));
-        let start = Instant::now();
         let timeout = if args.first() == Some(&"--version") {
             5
         } else if args.first() == Some(&"clone") {
@@ -206,75 +242,194 @@ impl Git {
         } else {
             120
         };
-        let (status, sent) = thread::scope(|threads| {
-            let writer = input.map(|data| {
-                let mut pipe = child.stdin.take().unwrap();
-                threads.spawn(move || pipe.write_all(data))
-            });
-            let status = loop {
-                if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
-                    break status;
-                }
-                let cancelled = self.cancel.load(Ordering::Relaxed);
-                // Most superseded local reads exit before starting a process-tree
-                // killer would finish. No further commands will be started.
-                let grace = matches!(
-                    args.first(),
-                    Some(&"log" | &"diff" | &"diff-tree" | &"status")
-                ) && start.elapsed() < Duration::from_millis(100);
-                if (cancelled && !grace) || start.elapsed() > Duration::from_secs(timeout) {
-                    #[cfg(windows)]
-                    if !group.as_ref().is_some_and(process_group::stop) {
+        self.collect(child, args, input, consume, Duration::from_secs(timeout))
+    }
+
+    fn collect<T: Send + 'static>(
+        &self,
+        mut child: std::process::Child,
+        args: &[&str],
+        input: Option<Vec<u8>>,
+        consume: impl FnOnce(ChildStdout) -> Result<T> + Send + 'static,
+        timeout: Duration,
+    ) -> Result<(ExitStatus, T, Vec<u8>)> {
+        #[cfg(windows)]
+        let group = process_group::attach(&child);
+        let out = child.stdout.take().unwrap();
+        let err = child.stderr.take().unwrap();
+        // A helper can outlive Git and keep any of the three pipes open.
+        // Disconnection signals that all workers have finished their I/O.
+        let (tx, done) = std::sync::mpsc::channel::<()>();
+        let writer = input.map(|data| {
+            let mut pipe = child.stdin.take().unwrap();
+            let guard = tx.clone();
+            thread::spawn(move || {
+                let _guard = guard;
+                pipe.write_all(&data)
+            })
+        });
+        let guard = tx.clone();
+        let stdout = thread::spawn(move || {
+            let _guard = guard;
+            consume(out)
+        });
+        let stderr = thread::spawn(move || {
+            let _guard = tx;
+            read_pipe(err, 64 * 1024, true)
+        });
+        let start = Instant::now();
+        let mut exit = None;
+        let status = loop {
+            if exit.is_none() {
+                exit = child.try_wait().map_err(|e| e.to_string())?;
+            }
+            let cancelled = self.cancel.load(Ordering::Relaxed);
+            let grace = matches!(
+                args.first(),
+                Some(&"log" | &"diff" | &"diff-tree" | &"status")
+            ) && start.elapsed() < Duration::from_millis(100);
+            if (cancelled && !grace) || start.elapsed() >= timeout {
+                #[cfg(windows)]
+                {
+                    if !group.as_ref().is_some_and(process_group::stop) && exit.is_none() {
                         use std::os::windows::process::CommandExt;
                         let _ = Command::new("taskkill.exe")
                             .args(["/PID", &child.id().to_string(), "/T", "/F"])
                             .creation_flags(0x08000000)
                             .output();
                     }
+                    process_group::interrupt(&stdout);
+                    process_group::interrupt(&stderr);
+                    if let Some(w) = &writer {
+                        process_group::interrupt(w);
+                    }
+                }
+                if exit.is_none() {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(if cancelled {
-                        "已请求中止。请刷新并检查仓库状态。"
-                    } else {
-                        "Git 操作超时，请检查网络、凭据或仓库状态。"
-                    }
-                    .into());
                 }
+                let _ = done.recv_timeout(Duration::from_millis(100));
+                return Err(if cancelled {
+                    "已请求中止。请刷新并检查仓库状态。"
+                } else {
+                    "Git 操作超时，请检查网络、凭据或仓库状态。"
+                }
+                .into());
+            }
+            if let Some(status) = exit {
+                if matches!(
+                    done.recv_timeout(Duration::from_millis(20)),
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+                ) {
+                    break status;
+                }
+            } else {
                 wait_for_exit(&child);
-            };
-            let sent = match writer {
-                Some(writer) => writer.join().map_err(|_| "写入 Git 输入失败")?,
-                None => Ok(()),
-            };
-            Ok::<_, String>((status, sent))
-        })?;
-        let out = stdout
-            .join()
-            .map_err(|_| "读取 Git 输出失败")?
-            .map_err(|e| e.to_string())?;
+            }
+        };
+        let out = stdout.join().map_err(|_| "读取 Git 输出失败")??;
         let err = stderr
             .join()
             .map_err(|_| "读取 Git 错误信息失败")?
             .map_err(|e| e.to_string())?;
-        if preview && out.len() > limit {
-            return Ok(out);
+        if let Some(w) = writer {
+            let sent = w.join().map_err(|_| "写入 Git 输入失败")?;
+            if status.success() {
+                sent.map_err(|e| e.to_string())?;
+            }
         }
-        if !(status.success() || allow_exit_one && status.code() == Some(1)) {
-            let detail = message(if err.is_empty() { &out } else { &err });
-            return Err(format!(
-                "git {} 执行失败。{}",
-                args[0],
-                if detail.is_empty() {
-                    status.to_string()
-                } else {
-                    detail
-                }
-            ));
+        Ok((status, out, err))
+    }
+}
+
+fn check_exit(
+    args: &[&str],
+    status: ExitStatus,
+    out: &[u8],
+    err: &[u8],
+    allow_one: bool,
+) -> Result<()> {
+    if status.success() || allow_one && status.code() == Some(1) {
+        return Ok(());
+    }
+    let detail = message(if err.is_empty() { out } else { err });
+    Err(format!(
+        "git {} 执行失败。{}",
+        args[0],
+        if detail.is_empty() {
+            status.to_string()
+        } else {
+            detail
         }
-        sent.map_err(|e| e.to_string())?;
-        if out.len() > limit && limit != PATCH_LIMIT {
-            return Err("Git 输出过大，请缩小仓库或历史范围后重试".into());
+    ))
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    fn helper(mode: &str) -> Command {
+        use std::os::windows::process::CommandExt;
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args([
+            "--exact",
+            "git::process::tests::inherited_pipe",
+            "--nocapture",
+        ])
+        .creation_flags(0x08000000)
+        .env("GITTOOLS_TEST_PIPE", mode);
+        cmd
+    }
+
+    #[test]
+    fn inherited_pipe() {
+        match std::env::var("GITTOOLS_TEST_PIPE").as_deref() {
+            Ok("hold") => thread::sleep(Duration::from_secs(5)),
+            Ok("parent") => {
+                // This child deliberately outlives its parent and inherits
+                // both output handles. The job owns the entire test tree.
+                drop(helper("hold").spawn().unwrap());
+            }
+            _ => {}
         }
-        Ok(out)
+    }
+
+    #[test]
+    fn deadline_and_stop_cover_inherited_pipes_after_parent_exit() {
+        for stop in [false, true] {
+            let git = Git::default();
+            let child = helper("parent")
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let timeout = if stop {
+                Duration::from_secs(8)
+            } else {
+                Duration::from_millis(700)
+            };
+            if stop {
+                let flag = git.cancel.clone();
+                thread::spawn(move || {
+                    thread::sleep(Duration::from_millis(500));
+                    flag.store(true, Ordering::Relaxed);
+                });
+            }
+            let start = Instant::now();
+            let err = git
+                .collect(
+                    child,
+                    &["fetch"],
+                    None,
+                    |mut pipe| {
+                        std::io::copy(&mut pipe, &mut std::io::sink()).map_err(|e| e.to_string())
+                    },
+                    timeout,
+                )
+                .unwrap_err();
+            println!("stop={stop}, elapsed={:?}", start.elapsed());
+            assert!(err.contains(if stop { "中止" } else { "超时" }));
+            assert!(start.elapsed() < Duration::from_secs(3));
+        }
     }
 }
