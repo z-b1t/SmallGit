@@ -88,7 +88,7 @@ fn preferences_on_home_and_in_repo_apply_cancel_and_restart() {
     w.click_control(Role::Button, "确定");
     w.settle();
     assert_eq!(*w.app.state.settings, Settings::default());
-    assert_eq!(g.identity(true).unwrap().name, "林舟");
+    assert_eq!(g.identity(true).unwrap().name, "示例用户 A");
 }
 
 #[test]
