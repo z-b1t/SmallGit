@@ -27,12 +27,21 @@ def assemble(app, target, metadata):
     binary.chmod(0o755)
     (contents / "Info.plist").write_bytes(plistlib.dumps(plistlib.loads(plist.encode())))
     shutil.copyfile("README.md", resources / "README.md")
+    # Some published crates omit the workspace-level license files.
+    for license_file in Path(__file__).with_name("licenses").iterdir():
+        if license_file.is_file():
+            shutil.copyfile(license_file, notices / license_file.name)
     index = []
     for package in sorted(metadata["packages"], key=lambda p: (p["name"], p["version"])):
         if not package["source"]:
             continue
         key = package["name"] + "-" + package["version"]
-        index.append("    ".join((key, package["license"] or "", package["repository"] or "")))
+        record = [key, package["license"] or "", package["repository"] or ""]
+        if package["name"].startswith("accesskit"):
+            record.append("accesskit-APACHE.txt")
+        elif package["name"] in ("block2", "dispatch", "dispatch2") or package["name"].startswith("objc"):
+            record.append("objc2-MIT.txt")
+        index.append("    ".join(record))
         root = Path(package["manifest_path"]).parent
         for file in root.iterdir():
             if file.is_file() and re.match(r"licen[sc]e|copying|notice|copyright", file.name, re.I):
