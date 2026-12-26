@@ -2,6 +2,7 @@
 name = "gittools"
 version = "0.5.2"
 edition = "2024"
+license = "MIT"
 publish = false
 
 [dependencies]

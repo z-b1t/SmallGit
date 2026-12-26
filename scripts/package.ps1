@@ -17,7 +17,11 @@ try {
     $licenses = Join-Path $staging 'licenses'
     New-Item -ItemType Directory -Path $licenses | Out-Null
     Copy-Item -LiteralPath $exe -Destination (Join-Path $staging 'GitTools.exe')
-    Copy-Item -LiteralPath 'README.md' -Destination $staging
+    foreach ($path in 'README.md', 'LICENSE', 'assets/gittools.png', 'docs/usage.md', 'docs/screenshots') {
+        $destination = Join-Path $staging $path
+        [void][System.IO.Directory]::CreateDirectory((Split-Path -Parent $destination))
+        Copy-Item -LiteralPath $path -Destination $destination -Recurse
+    }
     $index = foreach ($package in ($project.packages | Sort-Object name,version)) {
         if (-not $package.source) { continue }
         $folder = Split-Path -Parent $package.manifest_path
