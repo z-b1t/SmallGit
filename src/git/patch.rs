@@ -1,4 +1,24 @@
 use super::{File, Git, Result, process::PATCH_LIMIT};
+use std::sync::Arc;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HunkOp {
+    Stage,
+    Unstage,
+    Discard,
+}
+#[derive(Clone, Debug)]
+pub struct Hunk {
+    pub file: File,
+    pub number: usize,
+    range: (usize, usize),
+    raw: Arc<[u8]>,
+}
+impl Hunk {
+    pub fn label(&self) -> String {
+        let (first, end) = self.range;
+        format!("块 {} · 行 {first}–{end}", self.number)
+    }
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
     Work,
@@ -7,6 +27,8 @@ pub enum Source {
 }
 #[derive(Default)]
 pub struct Patch {
+    raw: Option<Arc<[u8]>>,
+    pub headers: Vec<usize>,
     pub lines: Vec<Line>,
     pub note: String,
     pub adds: usize,
@@ -19,6 +41,19 @@ pub struct Line {
     pub text: String,
 }
 impl Patch {
+    pub fn hunk(&self, file: &File, number: usize) -> Option<Hunk> {
+        let line = self.lines.get(*self.headers.get(number.checked_sub(1)?)?)?;
+        let range = line.text.split_whitespace().nth(2)?.strip_prefix('+')?;
+        let (start, len) = range.split_once(',').unwrap_or((range, "1"));
+        let first = start.parse::<usize>().ok()?;
+        let end = first.saturating_add(len.parse::<usize>().ok()?.saturating_sub(1));
+        Some(Hunk {
+            range: (first, end),
+            file: file.clone(),
+            number,
+            raw: self.raw.clone()?,
+        })
+    }
     pub fn note(s: &str) -> Self {
         Self {
             note: s.into(),
@@ -38,6 +73,7 @@ impl Patch {
                 return Self::note("差异行过长或超过 20,000 行，已停止预览。");
             }
             if raw.starts_with("@@ ") {
+                patch.headers.push(patch.lines.len());
                 let mut ranges = raw.split_whitespace().skip(1);
                 let mut position = || {
                     ranges
@@ -122,6 +158,8 @@ impl Git {
             "--no-textconv",
             "--unified=3",
             "--no-relative",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
         ];
         match src {
             Source::Work if untracked => {
@@ -143,11 +181,53 @@ impl Git {
             args.push("/dev/null");
         }
         file.paths(&mut args);
-        Ok(Patch::parse(&self.run(
-            &args,
-            None,
-            PATCH_LIMIT,
-            untracked,
-        )?))
+        let bytes = self.run(&args, None, PATCH_LIMIT, untracked)?;
+        let mut patch = Patch::parse(&bytes);
+        if file.code == 'M'
+            && !matches!(src, Source::History { .. })
+            && !patch.headers.is_empty()
+            && let Ok(text) = std::str::from_utf8(&bytes)
+            && text.lines().nth(1).is_some_and(|s| {
+                s.starts_with("index ") && (s.ends_with(" 100644") || s.ends_with(" 100755"))
+            })
+        {
+            patch.raw = Some(bytes.into());
+        }
+        Ok(patch)
+    }
+    pub(super) fn apply_hunk(&self, op: HunkOp, hunk: &Hunk) -> Result<()> {
+        let src = if op == HunkOp::Unstage {
+            Source::Index
+        } else {
+            Source::Work
+        };
+        let now = self.patch(&src, &hunk.file)?;
+        if now.raw.as_deref() != Some(&hunk.raw) {
+            return Err("差异已变化，请刷新并重新选择区块。".into());
+        }
+        // Keep original bytes (including tabs, CRLF and missing-newline markers).
+        let mut part = Vec::new();
+        let mut n = 0;
+        for line in hunk.raw.split_inclusive(|&c| c == b'\n') {
+            if line.starts_with(b"@@ ") {
+                n += 1;
+            }
+            if n == 0 || n == hunk.number {
+                part.extend_from_slice(line);
+            }
+        }
+        if hunk.number == 0 || n < hunk.number {
+            return Err("未找到区块。".into());
+        }
+        let mut args = vec!["apply", "--whitespace=nowarn"];
+        if op != HunkOp::Discard {
+            args.push("--cached");
+        }
+        if op != HunkOp::Stage {
+            args.push("--reverse");
+        }
+        args.push("-");
+        self.run(&args, Some(&part), 1024 * 1024, false)?;
+        Ok(())
     }
 }

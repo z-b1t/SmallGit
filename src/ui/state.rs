@@ -16,14 +16,20 @@ pub enum Focus {
     New,
 }
 pub enum Job {
+    Publish(git::Head, Action, Option<String>),
     Load(PathBuf, Scope, Focus),
+    Clone(String, PathBuf),
+    Inspect(File),
     Write(Action),
     Files(Source),
     Diff(Source, File),
 }
 enum Outcome {
+    Committed(git::Result<git::Status>),
+    Published(Option<String>),
     Loaded(Box<Repo>, Focus),
-    Changed(String, bool, bool),
+    Confirm(git::DiscardPlan),
+    Changed(Action),
     Files(Vec<File>),
     Diff(Patch),
 }
@@ -38,10 +44,14 @@ struct Running {
 }
 
 pub struct State {
+    pub editor: composer::Editor,
+    pub close_tab: bool,
+    pub forms: dialogs::Forms,
     pub repo: Repo,
     pub commit: Option<usize>,
     pub files: Vec<File>,
     pub selected: Option<(Source, usize)>,
+    history_path: Option<String>,
     pub patch: Patch,
     pub files_only: bool,
     pub query: String,
@@ -60,16 +70,21 @@ pub struct State {
     pub recent: Vec<PathBuf>,
     pub notice: String,
     pub active: bool,
+    pub picking_folder: bool,
     queue: Option<Job>,
     running: Option<Running>,
 }
 impl Default for State {
     fn default() -> Self {
         Self {
+            editor: composer::Editor::default(),
+            close_tab: false,
+            forms: dialogs::Forms::default(),
             repo: Repo::default(),
             commit: None,
             files: Vec::new(),
             selected: None,
+            history_path: None,
             patch: Patch::default(),
             files_only: false,
             query: String::new(),
@@ -88,6 +103,7 @@ impl Default for State {
             recent: read_recent(),
             notice: String::new(),
             active: false,
+            picking_folder: false,
             queue: None,
             running: None,
         }
@@ -117,11 +133,18 @@ impl State {
         self.queue.is_some() || self.running.is_some()
     }
     pub fn locked(&self) -> bool {
-        matches!(self.queue, Some(Job::Write(_) | Job::Load(..)))
-            || self.running.as_ref().is_some_and(|r| r.write || r.load)
+        matches!(
+            self.queue,
+            Some(
+                Job::Write(_) | Job::Publish(..) | Job::Load(..) | Job::Clone(..) | Job::Inspect(_)
+            )
+        ) || self.running.as_ref().is_some_and(|r| r.write || r.load)
     }
     pub fn writing(&self) -> bool {
-        matches!(self.queue, Some(Job::Write(_))) || self.running.as_ref().is_some_and(|r| r.write)
+        matches!(
+            self.queue,
+            Some(Job::Write(_) | Job::Publish(..) | Job::Clone(..))
+        ) || self.running.as_ref().is_some_and(|r| r.write)
     }
     pub fn busy_label(&self) -> Option<&'static str> {
         self.running.as_ref().map(|r| r.label)
@@ -193,6 +216,8 @@ impl State {
             return;
         }
         if let Some(f) = self.list(&src).get(index).cloned() {
+            self.editor.marked.clear();
+            self.editor.anchor = index;
             self.selected = Some((src.clone(), index));
             self.patch = Patch::note("读取差异…");
             self.request(Job::Diff(src, f));
@@ -216,6 +241,7 @@ impl State {
         self.files.clear();
         self.patch = Patch::default();
         if let Some(src) = self.history_source() {
+            self.history_path = previous.and_then(|(old, path)| (old == src).then_some(path));
             self.request(Job::Files(src));
         } else {
             if let Some((old, name)) = previous {
@@ -248,7 +274,11 @@ impl State {
             .map(|(i, _)| i)
             .collect();
     }
-    fn install(&mut self, repo: Repo, focus: Focus) {
+    pub fn install(&mut self, repo: Repo, focus: Focus) {
+        self.editor.marked.clear();
+        if self.repo.current() != repo.current() || self.repo.push_target() != repo.push_target() {
+            self.editor.reset_options();
+        }
         let old = self
             .commit
             .and_then(|i| self.repo.log.get(i))
@@ -303,7 +333,7 @@ impl State {
             Focus::New => self.select(None),
         }
     }
-    pub fn poll(&mut self, ui: &mut Ui<'_>) {
+    pub fn poll(&mut self, ui: &mut Ui<'_>, tabs: &mut Tabs) {
         let Some(running) = &self.running else {
             return;
         };
@@ -313,6 +343,7 @@ impl State {
             Err(_) => Err("后台任务意外退出".into()),
         };
         let write = running.write;
+        let cloned = running.write && running.load;
         let obsolete = running.obsolete;
         self.running = None;
         // A newer selection supersedes both file and patch responses.
@@ -320,6 +351,51 @@ impl State {
             return;
         }
         match result {
+            Ok(Outcome::Committed(status)) => {
+                let pr = self
+                    .editor
+                    .pull_request
+                    .then(|| self.repo.comparison.clone())
+                    .flatten();
+                self.draft.clear();
+                self.editor.reset_options();
+                if let Ok(status) = status
+                    && status.head.branch == self.repo.current().branch
+                    && status.upstream == self.repo.status.upstream
+                    && let Some((remote, branch)) = self.repo.push_target()
+                {
+                    self.request(Job::Publish(
+                        status.head,
+                        Action::Remote {
+                            kind: Network::Push,
+                            remote: remote.into(),
+                            branch: branch.into(),
+                        },
+                        pr,
+                    ));
+                } else {
+                    self.error = "本地提交已完成，无法确认分支或上游状态，已停止推送。".into();
+                    ui.open_dialog("error");
+                    self.refresh();
+                }
+            }
+            Ok(Outcome::Published(link)) => {
+                self.notice = "已提交并推送".into();
+                if let Some(link) = link {
+                    composer::open_comparison(ui, &link);
+                }
+                self.scope(self.repo.scope.clone(), Focus::Work);
+            }
+            Ok(Outcome::Loaded(repo, Focus::New)) => {
+                tabs.open(self, *repo);
+                if cloned {
+                    ui.toast("克隆成功").success();
+                }
+            }
+            Ok(Outcome::Confirm(plan)) => {
+                self.forms.discard = Some(plan);
+                ui.open_dialog("discard");
+            }
             Ok(Outcome::Loaded(repo, focus)) => {
                 self.install(*repo, focus);
                 if !self.notice.is_empty() {
@@ -331,16 +407,33 @@ impl State {
                 if !self.files.is_empty()
                     && let Some(src) = self.history_source()
                 {
-                    self.choose(src, 0);
+                    let index = self
+                        .history_path
+                        .take()
+                        .and_then(|p| self.files.iter().position(|f| f.path == p))
+                        .unwrap_or(0);
+                    self.choose(src, index);
                 }
             }
             Ok(Outcome::Diff(patch)) => self.patch = patch,
-            Ok(Outcome::Changed(label, committed, switch)) => {
-                if committed {
-                    self.draft.clear();
+            Ok(Outcome::Changed(action)) => {
+                match action {
+                    Action::Commit { .. } => {
+                        self.draft.clear();
+                        self.editor.reset_options();
+                    }
+                    Action::Stash { .. } => self.forms.stash_message.clear(),
+                    _ => {}
                 }
-                self.notice = format!("{label}成功");
-                let scope = if switch {
+                self.notice = format!("{}成功", action.label());
+                let scope = if matches!(
+                    action,
+                    Action::Switch { .. }
+                        | Action::Checkout(_)
+                        | Action::BranchAt { .. }
+                        | Action::Merge { .. }
+                        | Action::AbortMerge
+                ) {
                     Scope::default()
                 } else {
                     self.repo.scope.clone()
@@ -357,8 +450,8 @@ impl State {
                     format!("{}，但刷新失败。\n{err}", std::mem::take(&mut self.notice))
                 };
                 ui.open_dialog("error");
-                if write {
-                    self.refresh();
+                if write && !cloned && self.ready() {
+                    self.scope(self.repo.scope.clone(), Focus::Work);
                 }
             }
         }
@@ -372,7 +465,10 @@ impl State {
         };
         let (send, receive) = mpsc::channel();
         let label = match &job {
+            Job::Publish(..) => "推送本次提交",
             Job::Load(..) => "读取仓库",
+            Job::Clone(..) => "克隆仓库",
+            Job::Inspect(_) => "核对文件版本",
             Job::Write(a) => a.label(),
             Job::Files(_) => "读取文件",
             Job::Diff(..) => "读取差异",
@@ -388,23 +484,41 @@ impl State {
             obsolete: false,
             receive,
             cancel: git.cancel.clone(),
-            load: matches!(job, Job::Load(..)),
-            write: matches!(job, Job::Write(_)),
-            remote: matches!(job, Job::Write(Action::Remote { .. })),
+            // A history preview must not absorb the second click on a branch.
+            load: matches!(
+                job,
+                Job::Load(_, _, Focus::New | Focus::Keep | Focus::Work)
+                    | Job::Inspect(_)
+                    | Job::Clone(..)
+            ),
+            write: matches!(job, Job::Write(_) | Job::Publish(..) | Job::Clone(..)),
+            remote: matches!(
+                job,
+                Job::Write(Action::Remote { .. }) | Job::Publish(..) | Job::Clone(..)
+            ),
         });
         let head = self.repo.current().clone();
+        let push = self.editor.push && self.repo.push_target().is_some();
         let wake = ui.waker();
         thread::spawn(move || {
             let result = match job {
+                Job::Publish(committed, action, link) => git
+                    .execute(&committed, &action)
+                    .map(|()| Outcome::Published(link))
+                    .map_err(|e| format!("本地提交已成功，但推送未完成。无需重复提交。\n{e}")),
+                Job::Clone(url, path) => git
+                    .clone_into(&url, &path)
+                    .map(|r| Outcome::Loaded(Box::new(r), Focus::New)),
+                Job::Inspect(f) => git.prepare_discard(&f).map(Outcome::Confirm),
                 Job::Load(_, scope, focus) => {
                     git.load(scope).map(|r| Outcome::Loaded(Box::new(r), focus))
                 }
                 Job::Write(a) => git.execute(&head, &a).map(|()| {
-                    Outcome::Changed(
-                        a.label().into(),
-                        matches!(a, Action::Commit { .. }),
-                        matches!(a, Action::Switch { .. }),
-                    )
+                    if push && matches!(a, Action::Commit { .. }) {
+                        Outcome::Committed(git.status())
+                    } else {
+                        Outcome::Changed(a)
+                    }
                 }),
                 Job::Files(Source::History { oid, parent }) => {
                     git.files(&oid, parent.as_deref()).map(Outcome::Files)

@@ -33,7 +33,6 @@ pub fn title_bar(ui: &mut Ui<'_>, title: &str) {
                         .w(46)
                         .icon(glyph)
                         .aria_label(name)
-                        .tooltip(name)
                         .tab_stop(false);
                     if glyph == icon {
                         button.maximize_button().clicked()
@@ -52,7 +51,8 @@ pub fn title_bar(ui: &mut Ui<'_>, title: &str) {
         });
 }
 
-pub fn browse(ui: &mut Ui<'_>) {
+pub fn browse(ui: &mut Ui<'_>, s: &mut State) {
+    s.picking_folder = true;
     ui.show_file_dialog(
         "folder",
         cpui::FileDialog::open_folder().title("打开本地 Git 仓库"),
@@ -62,6 +62,11 @@ pub fn browse(ui: &mut Ui<'_>) {
 #[derive(Clone, Copy)]
 enum Tool {
     Open,
+    CloneRepo,
+    Merge,
+    Stash,
+    Apply,
+    Discard,
     Commit,
     Remote(Network),
     Branch,
@@ -78,13 +83,35 @@ fn run(ui: &mut Ui<'_>, s: &mut State, tool: Tool) {
         return;
     }
     match tool {
-        Tool::Open => browse(ui),
-        Tool::About => ui.open_dialog("about"),
-        Tool::Close => {
-            let recent = std::mem::take(&mut s.recent);
-            *s = State::default();
-            s.recent = recent;
+        Tool::Open => browse(ui, s),
+        Tool::CloneRepo => ui.open_dialog("clone"),
+        Tool::Merge => {
+            s.forms.merge.clear();
+            s.forms.ff_only = false;
+            ui.open_dialog("merge");
         }
+        Tool::Stash => ui.open_dialog("stash"),
+        Tool::Apply => {
+            s.forms.stash_oid = s
+                .repo
+                .refs
+                .iter()
+                .find(|r| r.group == 3)
+                .map(|r| r.oid.clone())
+                .unwrap_or_default();
+            ui.open_dialog("apply");
+        }
+        Tool::Discard => {
+            if let Some((Source::Work, _)) = s.selected
+                && let Some(f) = s.selected_file().filter(|f| f.can_discard())
+            {
+                s.request(Job::Inspect(f.clone()));
+            } else {
+                ui.toast("请在未暂存列表中选择已跟踪的修改或删除文件。");
+            }
+        }
+        Tool::About => ui.open_dialog("about"),
+        Tool::Close => s.close_tab = true,
         Tool::Copy => ui.copy_text(s.repo.root.display()),
         Tool::Work => {
             s.files_only = true;
@@ -93,10 +120,13 @@ fn run(ui: &mut Ui<'_>, s: &mut State, tool: Tool) {
         Tool::History => s.files_only = false,
         Tool::Commit => {
             s.files_only = true;
-            s.select(None);
-            ui.open_dialog("commit");
+            if s.commit.is_some() {
+                s.select(None);
+            }
+            s.editor.focus = true;
         }
         Tool::Branch => {
+            s.forms.branch_base = None;
             s.branch.clear();
             s.create = true;
             ui.open_dialog("branch");
@@ -151,7 +181,7 @@ fn menu(ui: &mut Ui<'_>, s: &mut State, title: &str, items: &[(&str, Tool)]) {
         });
     ui.dropdown_menu(&response).children(|ui| {
         for &(name, tool) in items {
-            let available = s.ready() || matches!(tool, Tool::Open | Tool::About);
+            let available = s.ready() || matches!(tool, Tool::Open | Tool::CloneRepo | Tool::About);
             if ui.menu_item(name).disabled(!available).clicked() {
                 run(ui, s, tool);
             }
@@ -159,7 +189,7 @@ fn menu(ui: &mut Ui<'_>, s: &mut State, title: &str, items: &[(&str, Tool)]) {
     });
 }
 
-pub fn top(ui: &mut Ui<'_>, s: &mut State) {
+pub fn top(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
     use Network::*;
     use Tool::*;
     ui.row().h(32).w_fill().px(12).bg(HEADER).children(|ui| {
@@ -174,7 +204,11 @@ pub fn top(ui: &mut Ui<'_>, s: &mut State) {
             ui,
             s,
             "文件",
-            &[("打开仓库…   Ctrl+O", Open), ("关闭仓库", Close)],
+            &[
+                ("打开仓库…   Ctrl+O", Open),
+                ("克隆仓库…", CloneRepo),
+                ("关闭仓库   Ctrl+W", Close),
+            ],
         );
         menu(
             ui,
@@ -194,6 +228,7 @@ pub fn top(ui: &mut Ui<'_>, s: &mut State) {
                 ("在文件夹中查看", Folder),
                 ("复制仓库路径", Copy),
                 ("创建或切换分支…", Branch),
+                ("合并分支…", Merge),
             ],
         );
         menu(
@@ -205,6 +240,9 @@ pub fn top(ui: &mut Ui<'_>, s: &mut State) {
                 ("获取…", Remote(Fetch)),
                 ("拉取…", Remote(Pull)),
                 ("推送…", Remote(Push)),
+                ("贮藏更改…", Stash),
+                ("恢复贮藏…", Apply),
+                ("丢弃所选文件的修改…", Discard),
             ],
         );
         menu(ui, s, "帮助", &[("关于 GitTools", About)]);
@@ -221,50 +259,7 @@ pub fn top(ui: &mut Ui<'_>, s: &mut State) {
     if !s.ready() {
         return;
     }
-    ui.row()
-        .h(30)
-        .w_fill()
-        .px(9)
-        .gap(9)
-        .bg(HEADER)
-        .children(|ui| {
-            ui.row()
-                .h(28)
-                .self_end()
-                .px(10)
-                .gap(9)
-                .bg(PANEL)
-                .rounded_t(4)
-                .children(|ui| {
-                    ui.icon(I::FolderOpen).size(15).text_color(BLUE);
-                    ui.text(s.repo.name()).font_semibold().w(131).truncate();
-                    let (_, close) = ui
-                        .row()
-                        .size(18, 18)
-                        .center()
-                        .rounded(3)
-                        .hover(|s| s.bg(LINE))
-                        .children_with_response(|ui| {
-                            ui.icon(I::Close).size(13);
-                        });
-                    if close.clicked() {
-                        run(ui, s, Close);
-                    }
-                });
-            let (_, add) = ui
-                .row()
-                .size(22, 22)
-                .rounded(3)
-                .center()
-                .hover(|s| s.bg(BLUE))
-                .children_with_response(|ui| {
-                    ui.icon(I::Plus).size(18).text_color(WHITE);
-                });
-            ui.tooltip(&add, "打开其他仓库");
-            if add.clicked() {
-                run(ui, s, Open);
-            }
-        });
+    tabs.strip(ui, s);
     ui.row().h(58).px(10).w_fill().bg(PANEL).children(|ui| {
         for (icon, name, tool) in [
             (I::Commit, "提交", Commit),
@@ -272,8 +267,12 @@ pub fn top(ui: &mut Ui<'_>, s: &mut State) {
             (I::ArrowUp, "推送", Remote(Push)),
             (I::Download, "获取", Remote(Fetch)),
             (I::GitBranch, "分支", Branch),
+            (I::GitMerge, "合并", Merge),
+            (I::Archive, "贮藏", Stash),
+            (I::Undo, "丢弃", Discard),
             (I::Refresh, "刷新", Refresh),
             (I::FolderOpen, "文件夹", Folder),
+            (I::FolderPlus, "克隆", CloneRepo),
             (I::PlusCircle, "打开仓库", Open),
         ] {
             if matches!(tool, Refresh) {
@@ -291,7 +290,31 @@ pub fn top(ui: &mut Ui<'_>, s: &mut State) {
                 .rounded(4)
                 .hover(|r| r.bg(HOVER))
                 .children_with_response(|ui| {
-                    ui.icon(icon).size(21).text_color(BLUE);
+                    let count = s.repo.status.work.len() + s.repo.status.staged.len();
+                    if matches!(tool, Commit) && count != 0 {
+                        ui.row().h(21).gap(2).children(|ui| {
+                            ui.icon(I::PlusCircle).size(19).text_color(BLUE);
+                            ui.row()
+                                .h(15)
+                                .px(4)
+                                .self_start()
+                                .rounded(5)
+                                .bg(HEADER)
+                                .center()
+                                .children(|ui| {
+                                    ui.text(if count > 99 {
+                                        "99+".into()
+                                    } else {
+                                        count.to_string()
+                                    })
+                                    .text_size(10)
+                                    .text_color(WHITE)
+                                    .font_bold();
+                                });
+                        });
+                    } else {
+                        ui.icon(icon).size(21).text_color(BLUE);
+                    }
                     ui.text(name).text_size(12);
                 });
             if btn.clicked() {
@@ -300,6 +323,39 @@ pub fn top(ui: &mut Ui<'_>, s: &mut State) {
         }
     });
     rule(ui);
+    if s.repo.current().merge.is_some() {
+        ui.row()
+            .h(36)
+            .px(12)
+            .gap(10)
+            .w_fill()
+            .bg(Color::hex(0xfff5dd))
+            .children(|ui| {
+                ui.icon(I::GitMerge).size(16);
+                ui.text(if s.repo.status.conflicts > 0 {
+                    "正在合并，请在外部解决冲突并逐个暂存。"
+                } else {
+                    "合并尚未完成，请核对暂存区后提交。"
+                })
+                .w_fill()
+                .truncate();
+                if ui.button("查看文件").small().outline().clicked() {
+                    run(ui, s, Work);
+                }
+                if ui
+                    .button("完成合并")
+                    .small()
+                    .primary()
+                    .disabled(s.repo.status.conflicts > 0)
+                    .clicked()
+                {
+                    run(ui, s, Commit);
+                }
+                if ui.button("中止合并…").small().outline().clicked() {
+                    ui.open_dialog("abort");
+                }
+            });
+    }
 }
 
 pub fn welcome(ui: &mut Ui<'_>, s: &mut State) {
@@ -329,7 +385,10 @@ pub fn welcome(ui: &mut Ui<'_>, s: &mut State) {
                     .response();
                 let enter = ui.key_pressed_on(&field, Key::Enter);
                 if ui.button("浏览…").outline().clicked() {
-                    browse(ui);
+                    browse(ui, s);
+                }
+                if ui.button("克隆…").outline().icon(I::FolderPlus).clicked() {
+                    run(ui, s, Tool::CloneRepo);
                 }
                 if (ui
                     .button("打开仓库")
@@ -460,6 +519,7 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
                     continue;
                 }
                 let mut next = None;
+                let mut checkout = None;
                 for r in s.repo.refs.iter().filter(|r| r.group == k) {
                     let head = k == 0 && r.name == s.repo.current().branch;
                     let active = s.repo.scope.reference.as_ref() == Some(&r.key);
@@ -483,12 +543,49 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
                                 .truncate()
                                 .text_color(if head || active { BLUE } else { INK });
                         });
-                    ui.tooltip(&entry, format_args!("查看 {} 的历史", r.name));
-                    if entry.clicked() {
+                    ui.context_menu(&entry).children(|ui| {
+                        if ui.menu_item("查看历史").icon(I::History).clicked() {
+                            next = Some(r.key.clone());
+                        }
+                        if k == 0
+                            && !head
+                            && ui.menu_item("切换到此分支…").icon(I::GitBranch).clicked()
+                        {
+                            s.forms.branch_base = None;
+                            s.create = false;
+                            s.branch.clone_from(&r.name);
+                            ui.open_dialog("branch");
+                        }
+                        if matches!(k, 0 | 2)
+                            && !head
+                            && ui.menu_item("合并到当前分支…").icon(I::GitMerge).clicked()
+                        {
+                            s.forms.merge.clone_from(&r.key);
+                            s.forms.ff_only = false;
+                            ui.open_dialog("merge");
+                        }
+                        if k == 3 && ui.menu_item("恢复这条贮藏…").icon(I::Archive).clicked()
+                        {
+                            s.forms.stash_oid.clone_from(&r.oid);
+                            ui.open_dialog("apply");
+                        }
+                        ui.menu_separator();
+                        if ui.menu_item("复制名称").icon(I::Copy).clicked() {
+                            ui.copy_text(&r.name);
+                        }
+                        if ui.menu_item("复制提交 ID").clicked() {
+                            ui.copy_text(&r.oid);
+                        }
+                    });
+                    if entry.double_clicked() && matches!(k, 0 | 2) {
+                        checkout = Some(r.clone());
+                    } else if entry.clicked() {
                         next = Some(r.key.clone());
                     }
                 }
-                if let Some(key) = next {
+                if let Some(reference) = checkout {
+                    s.request(Job::Write(Action::Checkout(reference)));
+                } else if let Some(key) = next {
                     s.scope_ref(Some(key));
                 }
             }
@@ -496,6 +593,9 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
     });
 }
 pub fn footer(ui: &mut Ui<'_>, s: &State) {
+    if s.files_only && s.ready() && !s.network_running() {
+        return;
+    }
     rule(ui);
     ui.row()
         .w_fill()

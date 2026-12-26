@@ -1,4 +1,10 @@
-use super::{File, Git, Head, Result, Status};
+use super::{DiscardPlan, File, Git, Head, Reference, Result, Status};
+#[derive(Clone, Debug, Default)]
+pub struct CommitOptions {
+    pub amend: bool,
+    pub skip_hooks: bool,
+    pub sign: bool,
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Network {
     Fetch,
@@ -16,17 +22,42 @@ impl Network {
 }
 #[derive(Clone, Debug)]
 pub enum Action {
+    Hunk(super::HunkOp, super::Hunk),
+    Checkout(Reference),
+    StageMany {
+        files: Vec<File>,
+        add: bool,
+    },
     Stage {
         file: Option<File>,
         add: bool,
     },
     Commit {
+        options: CommitOptions,
         message: String,
         index: Vec<(String, String, String)>,
     },
     Switch {
         branch: String,
         create: bool,
+    },
+    BranchAt {
+        branch: String,
+        oid: String,
+    },
+    Merge {
+        source: Reference,
+        ff_only: bool,
+    },
+    AbortMerge,
+    Discard(DiscardPlan),
+    Stash {
+        message: String,
+        untracked: bool,
+    },
+    ApplyStash {
+        entry: Reference,
+        index: bool,
     },
     Remote {
         kind: Network,
@@ -37,11 +68,21 @@ pub enum Action {
 impl Action {
     pub fn label(&self) -> &'static str {
         match self {
-            Self::Stage { add: true, .. } => "暂存",
-            Self::Stage { add: false, .. } => "取消暂存",
+            Self::Hunk(super::HunkOp::Stage, _) => "暂存区块",
+            Self::Hunk(super::HunkOp::Unstage, _) => "取消暂存区块",
+            Self::Hunk(super::HunkOp::Discard, _) => "丢弃区块",
+            Self::Stage { add: true, .. } | Self::StageMany { add: true, .. } => "暂存",
+            Self::Stage { add: false, .. } | Self::StageMany { add: false, .. } => "取消暂存",
+            Self::Checkout(_) => "切换分支",
             Self::Commit { .. } => "提交",
             Self::Switch { create: true, .. } => "创建并切换分支",
             Self::Switch { .. } => "切换分支",
+            Self::BranchAt { .. } => "从提交创建并切换分支",
+            Self::Merge { .. } => "合并分支",
+            Self::AbortMerge => "中止合并",
+            Self::Discard(_) => "丢弃未暂存修改",
+            Self::Stash { .. } => "贮藏更改",
+            Self::ApplyStash { .. } => "恢复贮藏",
             Self::Remote { kind, .. } => kind.label(),
         }
     }
@@ -53,20 +94,36 @@ impl Git {
             return Err("分支或 HEAD 已发生变化，请确认刷新后的仓库再试。".into());
         }
         match action {
+            Action::Hunk(op, hunk) => self.apply_hunk(*op, hunk)?,
             Action::Stage { file, add } => self.stage(&now, file.as_ref(), *add)?,
-            Action::Commit { message, index } => {
-                if message.trim().is_empty() || now.staged.is_empty() || now.conflicts != 0 {
+            Action::Checkout(reference) => self.checkout(&now, reference)?,
+            Action::StageMany { files, add } => self.stage_many(&now, files, *add)?,
+            Action::Commit {
+                message,
+                index,
+                options,
+            } => {
+                if message.trim().is_empty()
+                    || (now.staged.is_empty() && now.head.merge.is_none() && !options.amend)
+                    || (options.amend && (now.head.merge.is_some() || now.head.oid.is_empty()))
+                    || now.conflicts != 0
+                {
                     return Err("请检查提交说明、暂存区及冲突状态。".into());
                 }
                 if now.index != *index {
                     return Err("暂存区已被其他程序修改，请重新检查待提交文件。".into());
                 }
-                self.run(
-                    &["commit", "-F", "-"],
-                    Some(message.as_bytes()),
-                    1024 * 1024,
-                    false,
-                )?;
+                let mut args = vec!["commit", "-F", "-"];
+                if options.amend {
+                    args.push("--amend");
+                }
+                if options.skip_hooks {
+                    args.push("--no-verify");
+                }
+                if options.sign {
+                    args.push("--gpg-sign");
+                }
+                self.run(&args, Some(message.as_bytes()), 1024 * 1024, false)?;
             }
             Action::Switch { branch, create } => {
                 self.branch_name(branch)?;
@@ -76,6 +133,23 @@ impl Git {
                     self.read(&["switch", "--no-guess", "--", branch])?;
                 }
             }
+            Action::BranchAt { branch, oid } => {
+                self.branch_name(branch)?;
+                if !matches!(oid.len(), 40 | 64) || !oid.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return Err("无效的提交 ID".into());
+                }
+                self.read(&["switch", "-c", branch, oid])?;
+            }
+            Action::Merge { source, ff_only } => self.merge(&now, source, *ff_only)?,
+            Action::AbortMerge => {
+                if now.head.merge.is_none() {
+                    return Err("当前没有正在进行的合并。".into());
+                }
+                self.read(&["merge", "--abort"])?;
+            }
+            Action::Discard(plan) => self.discard(&now, plan)?,
+            Action::Stash { message, untracked } => self.stash(&now, message, *untracked)?,
+            Action::ApplyStash { entry, index } => self.apply_stash(&now, entry, *index)?,
             Action::Remote {
                 kind,
                 remote,
@@ -129,6 +203,72 @@ impl Git {
         {
             return Err("无效的分支名称".into());
         }
+        Ok(())
+    }
+    fn checkout(&self, status: &Status, target: &Reference) -> Result<()> {
+        let refs = self.refs()?;
+        if !matches!(target.group, 0 | 2) || !refs.contains(target) {
+            return Err("分支已变化，请刷新后重试。".into());
+        }
+        if status.conflicts > 0 || status.head.merge.is_some() {
+            return Err("请先解决冲突或完成当前合并。".into());
+        }
+        let mut name = target.name.as_str();
+        let mut create = false;
+        if target.group == 2 {
+            let tracking: Vec<_> = refs
+                .iter()
+                .filter(|r| r.group == 0 && r.upstream == target.key)
+                .collect();
+            if tracking.iter().any(|r| r.name == status.head.branch) {
+                return Ok(());
+            }
+            if tracking.len() > 1 {
+                return Err("多个本地分支跟踪此分支，请直接双击要切换的本地分支。".into());
+            }
+            if let Some(local) = tracking.first() {
+                name = &local.name;
+            } else {
+                let remotes = self.text(&["remote"])?;
+                name = remotes
+                    .lines()
+                    .filter_map(|r| target.name.strip_prefix(&format!("{r}/")))
+                    .min_by_key(|s| s.len())
+                    .ok_or("找不到对应远程仓库，请先获取。")?;
+                if refs.iter().any(|r| r.group == 0 && r.name == name) {
+                    return Err("同名本地分支未跟踪此远程分支。请检查后直接切换本地分支。".into());
+                }
+                create = true;
+            }
+        }
+        self.branch_name(name)?;
+        if create {
+            self.read(&["switch", "--track", "-c", name, "--", &target.key])?;
+        } else if name != status.head.branch {
+            self.read(&["switch", "--no-guess", "--", name])?;
+        }
+        Ok(())
+    }
+    fn stage_many(&self, status: &Status, files: &[File], add: bool) -> Result<()> {
+        let current = if add { &status.work } else { &status.staged };
+        if files.is_empty() || files.iter().any(|f| f.code == 'U' || !current.contains(f)) {
+            return Err("文件状态已变化或存在冲突，请刷新后重试。".into());
+        }
+        let mut paths = Vec::new();
+        for file in files {
+            file.paths(&mut paths);
+        }
+        let mut bytes = paths.join("\0").into_bytes();
+        bytes.push(0);
+        let mut args = if add {
+            vec!["add", "-A"]
+        } else if status.head.oid.is_empty() {
+            vec!["rm", "--cached", "--ignore-unmatch"]
+        } else {
+            vec!["restore", "--staged"]
+        };
+        args.extend(["--pathspec-from-file=-", "--pathspec-file-nul"]);
+        self.run(&args, Some(&bytes), 1024 * 1024, false)?;
         Ok(())
     }
     fn stage(&self, status: &Status, file: Option<&File>, add: bool) -> Result<()> {

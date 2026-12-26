@@ -101,7 +101,6 @@ pub fn show(ui: &mut Ui<'_>, s: &mut State) {
                     .small()
                     .outline()
                     .w(136)
-                    .tooltip("返回所有分支")
                     .clicked()
                 {
                     s.scope_ref(None);
@@ -225,22 +224,32 @@ pub fn show(ui: &mut Ui<'_>, s: &mut State) {
                     .w_fill();
                 }
             });
-        if r.hovered()
-            && let Some(c) = c
-        {
-            ui.tooltip(
-                &r,
-                format_args!(
-                    "{}  ·  {}  ·  {}\n{}",
-                    c.author,
-                    c.date,
-                    git::short(&c.oid),
-                    c.subject
-                ),
-            );
-        }
         if r.clicked() {
             selected = Some(row);
+        }
+        if let Some(c) = c {
+            ui.context_menu(&r).children(|ui| {
+                if ui.menu_item("查看提交详情").icon(I::History).clicked() {
+                    selected = Some(row);
+                }
+                if ui
+                    .menu_item("从此提交创建分支…")
+                    .icon(I::GitBranch)
+                    .clicked()
+                {
+                    s.forms.branch_base = Some(c.oid.clone());
+                    s.create = true;
+                    s.branch.clear();
+                    ui.open_dialog("branch");
+                }
+                ui.menu_separator();
+                if ui.menu_item("复制完整提交 ID").icon(I::Copy).clicked() {
+                    ui.copy_text(&c.oid);
+                }
+                if ui.menu_item("复制提交说明").clicked() {
+                    ui.copy_text(&c.subject);
+                }
+            });
         }
     });
     if let Some(commit) = selected {

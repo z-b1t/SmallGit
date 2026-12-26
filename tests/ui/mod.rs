@@ -1,4 +1,9 @@
+mod commit;
+mod repositories;
+mod workspace;
+
 use super::*;
+use cpui::accesskit::Role;
 use cpui::{Context, Offscreen};
 use std::{
     fs,
@@ -12,7 +17,13 @@ impl Drop for Fixture {
     }
 }
 fn fixture() -> (Fixture, Git) {
-    let path = std::env::temp_dir().join(format!("gittools-ui-{}", std::process::id()));
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let path = std::env::temp_dir().join(format!(
+        "gittools-ui-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
     fs::create_dir(&path).unwrap();
     let tmp = Fixture(path.clone());
     let root = path.join("TapTap");
@@ -137,12 +148,54 @@ impl WindowTest {
         self.frame();
         self.wait();
     }
+    fn context(&mut self, x: f32, y: f32) {
+        self.ctx.input.pointer = Some((x, y));
+        self.frame();
+        self.ctx.input.secondary = true;
+        self.frame();
+        self.settle();
+    }
+    fn click_control(&mut self, role: Role, label: &str) {
+        let tree = self.ctx.accessibility();
+        let rect = tree
+            .nodes
+            .iter()
+            .map(|(_, node)| node)
+            .find(|node| node.role() == role && node.label() == Some(label))
+            .and_then(|node| node.bounds())
+            .unwrap_or_else(|| {
+                panic!(
+                    "missing {role:?} {label}: {:?}",
+                    tree.nodes
+                        .iter()
+                        .map(|(_, n)| (n.role(), n.label()))
+                        .collect::<Vec<_>>()
+                )
+            });
+        self.click(
+            ((rect.x0 + rect.x1) * 0.5) as f32,
+            ((rect.y0 + rect.y1) * 0.5) as f32,
+        );
+    }
+    fn settle(&mut self) {
+        std::thread::sleep(Duration::from_millis(200));
+        self.frame();
+        self.frame();
+    }
+    fn escape(&mut self) {
+        self.ctx.input.keys.push(Key::Escape);
+        self.frame();
+        self.settle();
+    }
     fn screenshot(&self, name: &str) {
         if std::env::var_os("GITTOOLS_SCREENSHOTS").is_none() {
             return;
         }
         let shot = self.screen.snapshot();
-        let file = fs::File::create(format!("target/{name}.png")).unwrap();
+        let folder =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/test-artifacts/screenshots");
+        fs::create_dir_all(&folder).unwrap();
+        let file = fs::File::create(folder.join(format!("{name}.png"))).unwrap();
         let mut output = png::Encoder::new(file, shot.width, shot.height);
         output.set_color(png::ColorType::Rgb);
         output.set_depth(png::BitDepth::Eight);
@@ -155,88 +208,16 @@ impl WindowTest {
         enc.write_image_data(&rgb).unwrap();
     }
 }
-#[test]
-fn real_workspace_interactions() {
-    let (_tmp, g) = fixture();
-    let caption = TITLE_HEIGHT as f32;
-    let mut w = WindowTest {
-        app: Desktop::new(None),
-        ctx: Context::new(theme()),
-        screen: Offscreen::new(1400., 860. + caption, 1.).unwrap(),
-    };
-    w.wait();
-    w.screenshot("welcome");
-    prepare(&g);
-    w.app.state.open_path(g.root.clone());
-    w.wait();
-    w.screenshot("workspace");
-    assert_eq!(w.app.state.patch.adds, 3);
-    assert_eq!(w.app.state.patch.dels, 4);
-    assert_eq!(w.app.state.repo.log.len(), 10);
-    w.click(600., 223. + caption);
-    assert_eq!(w.app.state.commit, Some(0));
-    assert_eq!(w.app.state.files.len(), 1);
-    w.screenshot("history");
-    w.click(480., 198. + caption);
-    assert_eq!(w.app.state.commit, None);
-    w.click(654., 670. + caption);
-    assert_eq!(g.status().unwrap().staged.len(), 2);
-    assert_eq!(w.app.state.repo.status.staged.len(), 2);
-    assert_eq!(w.app.state.selected.as_ref().unwrap().0, Source::Index);
-    w.click(40., 88. + caption);
-    assert!(w.app.state.files_only);
-    w.ctx.input.text.push_str("测试界面提交");
-    w.frame();
-    assert_eq!(w.app.state.draft, "测试界面提交");
-    std::thread::sleep(Duration::from_millis(230));
-    w.frame();
-    w.screenshot("commit");
-    w.click(891., 559. + caption / 2.);
-    assert_eq!(
-        g.text(&["log", "-1", "--format=%s"]).unwrap(),
-        "测试界面提交"
-    );
-    assert!(w.app.state.draft.is_empty());
-    assert!(w.app.state.repo.status.staged.is_empty());
-    assert_eq!(g.status().unwrap().work.len(), 2);
-    w.click(70., 202. + caption);
-    assert!(!w.app.state.files_only);
-    w.app.state.select(Some(1));
-    w.frame();
-    w.app.state.select(Some(3));
-    w.frame();
-    w.app.state.select(None);
-    w.wait();
-    assert_eq!(w.app.state.selected_file().unwrap().path, "README.md");
-    assert_eq!(w.app.state.patch.adds, 2);
-    w.screen = Offscreen::new(960., 620. + caption, 1.25).unwrap();
-    w.frame();
-    w.frame();
-    w.screenshot("compact");
-}
 
-#[cfg(windows)]
-#[test]
-fn blue_caption_and_window_controls() {
-    let mut app = Desktop::new(None);
-    let mut ctx = Context::new(theme());
-    let mut target = Offscreen::new(1000., 680., 1.).unwrap();
-    ctx.frame(&mut target, &mut app);
-    ctx.frame(&mut target, &mut app);
-    let pixels = &target.snapshot().pixels;
-    for y in [0, 15, 29, 30, 40] {
-        assert_eq!(pixels[y * 1000 + 500] & 0xffffff, 0x0b489f);
+impl WindowTest {
+    fn press_add(&mut self) -> cpui::Id {
+        self.ctx.input.pointer = Some((224., 47. + TITLE_HEIGHT as f32));
+        self.ctx.input.pressed = true;
+        self.frame();
+        self.ctx.input.released = true;
+        let output = self.ctx.frame(&mut self.screen, &mut self.app);
+        let (key, dialog) = output.file_dialog.expect("标签栏加号应请求选择文件夹");
+        assert_eq!(dialog.kind, cpui::FileDialogKind::OpenFolder);
+        key
     }
-    let mut click = |ctx: &mut Context, x| {
-        ctx.input.pointer = Some((x, 15.));
-        ctx.input.pressed = true;
-        ctx.frame(&mut target, &mut app);
-        ctx.input.released = true;
-        ctx.frame(&mut target, &mut app)
-    };
-    assert!(click(&mut ctx, 885.).minimize_window);
-    assert_eq!(click(&mut ctx, 931.).window_maximized, Some(true));
-    ctx.set_window_maximized(true);
-    assert_eq!(click(&mut ctx, 931.).window_maximized, Some(false));
-    assert!(click(&mut ctx, 977.).request_close);
 }

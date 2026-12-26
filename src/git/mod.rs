@@ -1,11 +1,13 @@
 mod actions;
+mod operations;
 mod patch;
 mod process;
 mod status;
 
 use crate::graph;
-pub use actions::{Action, Network};
-pub use patch::{Patch, Source};
+pub use actions::{Action, CommitOptions, Network};
+pub use operations::DiscardPlan;
+pub use patch::{Hunk, HunkOp, Patch, Source};
 pub use process::{Git, Result};
 pub use status::{File, Head, Status};
 use std::{collections::HashMap, path::PathBuf};
@@ -21,6 +23,8 @@ pub struct Reference {
     pub name: String,
     pub oid: String,
     pub group: usize,
+    pub upstream: String,
+    destination: Option<(String, String)>,
 }
 #[derive(Default, Debug)]
 pub struct Commit {
@@ -50,6 +54,9 @@ impl Default for Scope {
 }
 #[derive(Default, Debug)]
 pub struct Repo {
+    pub comparison: Option<String>,
+    pub author: String,
+    pub recent_messages: Vec<String>,
     pub root: PathBuf,
     pub status: Status,
     pub refs: Vec<Reference>,
@@ -59,6 +66,14 @@ pub struct Repo {
     pub more: bool,
 }
 impl Repo {
+    pub fn push_target(&self) -> Option<(&str, &str)> {
+        let head = self
+            .refs
+            .iter()
+            .find(|r| r.group == 0 && r.name == self.current().branch)?;
+        let (remote, branch) = head.destination.as_ref()?;
+        self.remotes.contains(remote).then_some((remote, branch))
+    }
     pub fn name(&self) -> String {
         self.root
             .file_name()
@@ -78,12 +93,47 @@ impl Repo {
 }
 
 impl Git {
+    fn comparison_url(&self, remote: &str, branch: &str) -> Option<String> {
+        let url = self.text(&["remote", "get-url", "--push", remote]).ok()?;
+        let path = [
+            "https://github.com/",
+            "git@github.com:",
+            "ssh://git@github.com/",
+        ]
+        .iter()
+        .find_map(|prefix| url.strip_prefix(prefix))?
+        .trim_end_matches('/')
+        .trim_end_matches(".git");
+        if path.split('/').count() != 2
+            || path.split('/').any(|p| matches!(p, "" | "." | ".."))
+            || !path
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_./".contains(&b))
+        {
+            return None;
+        }
+        let mut encoded = String::new();
+        for b in branch.bytes() {
+            if b.is_ascii_alphanumeric() || b"-_.~/".contains(&b) {
+                encoded.push(b as char);
+            } else {
+                encoded.push_str(&format!("%{b:02X}"));
+            }
+        }
+        Some(format!(
+            "https://github.com/{path}/compare/{encoded}?expand=1"
+        ))
+    }
     fn refs(&self) -> Result<Vec<Reference>> {
         let mut refs = Vec::new();
-        let raw=self.text(&["for-each-ref","--sort=refname","--format=%(refname)%00%(objectname)%00%(objecttype)%00%(*objectname)%00%(*objecttype)%00%(symref)","refs/heads","refs/tags","refs/remotes"])?;
+        let raw = self.text(&[
+            "for-each-ref","--sort=refname",
+            "--format=%(refname)%00%(objectname)%00%(objecttype)%00%(*objectname)%00%(*objecttype)%00%(symref)%00%(upstream)%00%(upstream:remotename)%00%(upstream:remoteref)",
+            "refs/heads","refs/tags","refs/remotes"
+        ])?;
         for line in raw.lines() {
             let p: Vec<_> = line.split('\0').collect();
-            if p.len() != 6 || !p[5].is_empty() {
+            if p.len() != 9 || !p[5].is_empty() {
                 continue;
             }
             let oid = if p[2] == "commit" {
@@ -100,6 +150,10 @@ impl Git {
                 if let Some(name) = p[0].strip_prefix(prefix) {
                     refs.push(Reference {
                         key: p[0].into(),
+                        upstream: p[6].into(),
+                        destination: p[8]
+                            .strip_prefix("refs/heads/")
+                            .map(|b| (p[7].into(), b.into())),
                         name: name.into(),
                         oid: oid.into(),
                         group,
@@ -113,6 +167,8 @@ impl Git {
             if p.len() == 3 {
                 refs.push(Reference {
                     key: format!("stash/{}", p[0]),
+                    upstream: String::new(),
+                    destination: None,
                     name: format!("{} · {}", p[1], p[2]),
                     oid: p[0].into(),
                     group: 3,
@@ -140,7 +196,33 @@ impl Git {
         {
             scope.reference = None;
         }
+        let author = repo
+            .text(&["var", "GIT_AUTHOR_IDENT"])
+            .ok()
+            .and_then(|line| line.rsplit_once("> ").map(|(name, _)| format!("{name}>")))
+            .unwrap_or_else(|| "未设置 Git 用户名或邮箱".into());
+        let recent_messages = if status.head.oid.is_empty() {
+            Vec::new()
+        } else {
+            let messages = repo.read(&[
+                "log",
+                "-10",
+                "--no-show-signature",
+                "--no-notes",
+                "--format=%B",
+                "-z",
+                "HEAD",
+                "--",
+            ])?;
+            String::from_utf8_lossy(&messages)
+                .split_terminator('\0')
+                .map(|s| s.trim_end().to_owned())
+                .collect()
+        };
         let mut data = Repo {
+            comparison: None,
+            author,
+            recent_messages,
             root: repo.root.clone(),
             status,
             refs,
@@ -149,6 +231,9 @@ impl Git {
             scope,
             more: false,
         };
+        data.comparison = data
+            .push_target()
+            .and_then(|(r, b)| repo.comparison_url(r, b));
         repo.history(&mut data)?;
         Ok(data)
     }

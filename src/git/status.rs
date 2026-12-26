@@ -28,6 +28,7 @@ impl File {
 pub struct Head {
     pub branch: String,
     pub oid: String,
+    pub merge: Option<String>,
 }
 impl Head {
     pub fn label(&self) -> String {
@@ -130,14 +131,24 @@ fn parse(bytes: &[u8]) -> Result<Status> {
 }
 impl Git {
     pub fn status(&self) -> Result<Status> {
-        parse(&self.read(&[
+        let mut status = parse(&self.read(&[
             "status",
             "--porcelain=v2",
             "--branch",
             "--untracked-files=all",
             "--renames",
             "-z",
-        ])?)
+        ])?)?;
+        // Linked worktrees have their own MERGE_HEAD outside the checkout.
+        let path = self
+            .root
+            .join(self.text(&["rev-parse", "--git-path", "MERGE_HEAD"])?);
+        status.head.merge = match std::fs::read_to_string(path) {
+            Ok(oid) => Some(oid.trim().to_owned()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(format!("读取合并状态失败。{e}")),
+        };
+        Ok(status)
     }
     pub fn files(&self, oid: &str, parent: Option<&str>) -> Result<Vec<File>> {
         let mut args = vec![

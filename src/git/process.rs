@@ -78,10 +78,17 @@ impl Git {
             return Err("已取消操作".into());
         }
         let mut cmd = Command::new("git");
+        if args.first() == Some(&"clone") {
+            cmd.env("GIT_ALLOW_PROTOCOL", "https:ssh:file");
+        }
+        // stash push -u uses an internal :/ pathspec to clean up the files it saved.
+        // No stash operation accepts a user pathspec here.
+        if args.first() != Some(&"stash") {
+            cmd.arg("--literal-pathspecs");
+        }
         cmd.current_dir(&self.root)
             .args([
                 "--no-pager",
-                "--literal-pathspecs",
                 "-c",
                 "color.ui=false",
                 "-c",
@@ -129,7 +136,9 @@ impl Git {
             Ok(())
         };
         let start = Instant::now();
-        let timeout = if matches!(args.first(), Some(&"fetch" | &"pull" | &"push")) {
+        let timeout = if args.first() == Some(&"clone") {
+            900
+        } else if matches!(args.first(), Some(&"fetch" | &"pull" | &"push")) {
             300
         } else {
             120

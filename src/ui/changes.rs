@@ -1,0 +1,628 @@
+use super::*;
+use cpui::Align;
+
+fn status_style(code: char) -> Color {
+    match code {
+        'A' => TEAL,
+        '?' => VIOLET,
+        'U' | 'D' => RED,
+        'R' | 'C' => BLUE,
+        _ => Color::hex(0xb66b00),
+    }
+}
+fn badge(ui: &mut Ui<'_>, code: char) {
+    let (color, icon) = match code {
+        'M' => (Color::hex(0xffa900), I::Edit),
+        'D' => (RED, I::Minus),
+        'A' => (TEAL, I::Plus),
+        '?' => (Color::hex(0x6750c8), I::Help),
+        'R' | 'C' => (BLUE, I::ArrowRight),
+        _ => (status_style(code), I::FileDiff),
+    };
+    ui.row()
+        .size(14, 14)
+        .center()
+        .bg(color)
+        .rounded(3)
+        .children(|ui| {
+            if matches!(code, '?' | 'U') {
+                ui.text(code).text_size(12).font_bold().text_color(WHITE);
+            } else {
+                ui.icon(icon).size(12).text_color(WHITE);
+            }
+        });
+}
+fn batch(ui: &mut Ui<'_>, s: &mut State, src: &Source, visible: &[usize], chosen: Option<usize>) {
+    let add = *src == Source::Work;
+    let labels = if add {
+        ["暂存所有", "暂存所选"]
+    } else {
+        ["取消所有暂存", "取消选定暂存"]
+    };
+    for (i, label) in labels.into_iter().enumerate() {
+        let selected = |n: &usize| {
+            i == 0 || chosen == Some(*n) || (chosen.is_some() && s.editor.marked.contains(n))
+        };
+        let enabled = visible.iter().any(selected)
+            && !visible
+                .iter()
+                .filter(|n| selected(n))
+                .any(|&n| s.list(src)[n].code == 'U');
+        if ui
+            .button(label)
+            .small()
+            .outline()
+            .disabled(!enabled)
+            .clicked()
+        {
+            let files = visible
+                .iter()
+                .filter(|n| selected(n))
+                .map(|&n| s.list(src)[n].clone())
+                .collect();
+            s.request(Job::Write(Action::StageMany { files, add }));
+        }
+    }
+}
+fn section(ui: &mut Ui<'_>, s: &mut State, source: Source) {
+    let count = s.list(&source).len();
+    let full = s.files_only;
+    let chosen = s
+        .selected
+        .as_ref()
+        .and_then(|(src, i)| (*src == source).then_some(*i));
+    let mut visible = Vec::new();
+    if full {
+        let q = s.editor.search.trim().to_lowercase();
+        let files = s.list(&source);
+        visible = (0..count)
+            .filter(|&i| q.is_empty() || files[i].label().to_lowercase().contains(&q))
+            .collect();
+        if s.editor.by_path {
+            visible.sort_by(|&a, &b| files[a].path.cmp(&files[b].path));
+        } else {
+            visible.sort_by_key(|&i| match files[i].code {
+                'U' => 0,
+                'M' => 1,
+                'A' => 2,
+                'D' => 3,
+                '?' => 5,
+                _ => 4,
+            });
+        }
+    }
+    let rows = if full { visible.len() } else { count };
+    let historical = matches!(source, Source::History { .. });
+    let add = source == Source::Work;
+    let (title, action) = match source {
+        Source::Index => ("已暂存文件", "全部取消暂存"),
+        Source::Work => ("未暂存文件", "全部暂存"),
+        Source::History { .. } => ("更改的文件", ""),
+    };
+    ui.row()
+        .w_fill()
+        .h(if full { 28 } else { 30 })
+        .px(if full { 5 } else { 11 })
+        .gap(7)
+        .bg(if full { composer::BAR } else { PANEL })
+        .children(|ui| {
+            if full {
+                ui.text(format_args!("{title}  （{rows} 文件）"))
+                    .text_size(12)
+                    .font_bold()
+                    .w_fill()
+                    .truncate();
+                batch(ui, s, &source, &visible, chosen);
+                return;
+            }
+            ui.text(format_args!("{title}  ({count})")).font_semibold();
+            ui.spacer();
+            if !historical && count > 0 && s.repo.status.conflicts == 0 {
+                let (_, a) = ui
+                    .row()
+                    .px(4)
+                    .py(2)
+                    .rounded(3)
+                    .hover(|r| r.bg(HOVER))
+                    .children_with_response(|ui| {
+                        ui.text(action).text_color(BLUE).text_size(12);
+                    });
+                if a.clicked() {
+                    s.request(Job::Write(Action::Stage { file: None, add }));
+                }
+            }
+        });
+    rule(ui);
+    if rows == 0 && full {
+        if count == 0 {
+            ui.column().fill().bg(WHITE).children(|_| {});
+        } else {
+            center(ui, "没有匹配的文件");
+        }
+        return;
+    }
+    if rows == 0 {
+        center(
+            ui,
+            if historical && s.busy() {
+                "正在读取…"
+            } else if historical {
+                "该提交未更改文件"
+            } else if add {
+                "没有未暂存的文件"
+            } else {
+                "没有已暂存的文件"
+            },
+        );
+        return;
+    }
+    let mut clicked = None;
+    let mut stage = None;
+    let mut discard = None;
+    ui.list(rows)
+        .row_height(if full { 24 } else { 26 })
+        .fill()
+        .show(|ui, row| {
+            let i = if full { visible[row] } else { row };
+            let f = &s.list(&source)[i];
+            let selected =
+                chosen == Some(i) || full && chosen.is_some() && s.editor.marked.contains(&i);
+            ui.row()
+                .fill()
+                .pl(10)
+                .pr(6)
+                .gap(4)
+                .bg(if full && selected {
+                    Color::hex(0xeeeeee)
+                } else if selected {
+                    Color::hex(0xe0edff)
+                } else {
+                    WHITE
+                })
+                .when(!selected, |r| r.hover(|t| t.bg(HOVER)))
+                .children(|ui| {
+                    let (_, r) = ui.row().fill().gap(8).children_with_response(|ui| {
+                        if full {
+                            badge(ui, f.code);
+                            let name = if s.editor.short_paths {
+                                f.path.rsplit('/').next().unwrap_or(&f.path).to_owned()
+                            } else {
+                                f.label()
+                            };
+                            ui.text(name).w_fill().truncate().text_size(13);
+                            return;
+                        }
+                        let color = status_style(f.code);
+                        ui.row()
+                            .size(16, 16)
+                            .center()
+                            .rounded(3)
+                            .bg(WHITE.mix(color, 0.13))
+                            .children(|ui| {
+                                ui.text(f.code).text_size(11).text_color(color).font_bold();
+                            });
+                        ui.text(f.label())
+                            .w_fill()
+                            .truncate()
+                            .text_color(if selected { BLUE } else { INK });
+                    });
+                    if r.clicked() {
+                        clicked = Some(i);
+                    }
+                    ui.context_menu(&r).children(|ui| {
+                        if ui.menu_item("查看差异").icon(I::FileCode).clicked() {
+                            clicked = Some(i);
+                        }
+                        if !historical {
+                            let label = if f.code == 'U' {
+                                "标记冲突已解决…"
+                            } else if add {
+                                "暂存文件"
+                            } else {
+                                "取消暂存"
+                            };
+                            if ui
+                                .menu_item(label)
+                                .icon(if add { I::Plus } else { I::Minus })
+                                .clicked()
+                            {
+                                stage = Some(i);
+                            }
+                            if add
+                                && f.can_discard()
+                                && ui
+                                    .menu_item("丢弃未暂存修改…")
+                                    .icon(I::Undo)
+                                    .danger()
+                                    .clicked()
+                            {
+                                discard = Some(i);
+                            }
+                        }
+                        ui.menu_separator();
+                        if ui.menu_item("复制相对路径").icon(I::Copy).clicked() {
+                            ui.copy_text(&f.path);
+                        }
+                        if ui.menu_item("复制完整路径").clicked() {
+                            ui.copy_text(s.repo.root.join(&f.path).display());
+                        }
+                    });
+                    if !historical {
+                        let (_, button) = ui
+                            .row()
+                            .size(if full { 16 } else { 22 }, if full { 16 } else { 22 })
+                            .when(full, |r| r.bg(Color::hex(0xeeeeee)))
+                            .center()
+                            .rounded(3)
+                            .hover(|r| r.bg(WHITE))
+                            .children_with_response(|ui| {
+                                ui.icon(if add { I::Plus } else { I::Minus })
+                                    .size(15)
+                                    .text_color(if full { Color::hex(0x666666) } else { BLUE });
+                            });
+                        if button.clicked() {
+                            stage = Some(i);
+                        }
+                    }
+                });
+        });
+    if let Some(i) = discard {
+        s.request(Job::Inspect(s.list(&source)[i].clone()));
+    } else if let Some(i) = stage {
+        let f = s.list(&source)[i].clone();
+        if f.code == 'U' {
+            s.choose(source, i);
+            ui.open_dialog("conflict");
+        } else {
+            s.selected = Some((source, i));
+            s.patch = Patch::note("正在更新暂存区…");
+            s.request(Job::Write(Action::Stage { file: Some(f), add }));
+        }
+    } else if let Some(i) = clicked {
+        if full
+            && let Some(prior) = chosen
+            && (ui.input().command || ui.input().shift)
+        {
+            let mut marked = s.editor.marked.clone();
+            marked.insert(prior);
+            let mut next = i;
+            if ui.input().shift {
+                let from = visible
+                    .iter()
+                    .position(|&n| n == s.editor.anchor)
+                    .unwrap_or(0);
+                let to = visible.iter().position(|&n| n == i).unwrap();
+                marked.clear();
+                marked.extend(&visible[from.min(to)..=from.max(to)]);
+            } else if !marked.insert(i) && marked.len() > 1 {
+                marked.remove(&i);
+                next = *marked.last().unwrap();
+            }
+            let anchor = s.editor.anchor;
+            s.choose(source, next);
+            s.editor.anchor = anchor;
+            s.editor.marked = marked;
+            return;
+        }
+        s.choose(source, i);
+    }
+}
+
+fn files(ui: &mut Ui<'_>, s: &mut State, height: &mut f32) {
+    if let Some(i) = s.commit {
+        let c = &s.repo.log[i];
+        ui.row()
+            .w_fill()
+            .h(30)
+            .px(10)
+            .gap(7)
+            .bg(PANEL)
+            .children(|ui| {
+                if ui
+                    .button(git::short(&c.oid))
+                    .icon(I::Copy)
+                    .small()
+                    .ghost()
+                    .clicked()
+                {
+                    ui.copy_text(&c.oid);
+                    ui.toast("已复制提交 ID");
+                }
+                ui.text(&c.author).w_fill().truncate();
+                ui.text(&c.date).text_size(12).muted();
+            });
+        rule(ui);
+        ui.column().w_fill().px(12).py(9).gap(4).children(|ui| {
+            ui.text(&c.subject)
+                .w_fill()
+                .truncate()
+                .font_semibold()
+                .selectable();
+            if c.parents.len() > 1 {
+                ui.text(format_args!(
+                    "对比第一父提交  {}",
+                    git::short(&c.parents[0])
+                ))
+                .text_size(12)
+                .muted();
+            }
+        });
+        if let Some(src) = s.history_source() {
+            section(ui, s, src);
+        }
+    } else {
+        ui.resizable(height)
+            .vertical()
+            .min(67)
+            .min_rest(93)
+            .first(|ui| section(ui, s, Source::Index))
+            .second(|ui| section(ui, s, Source::Work));
+    }
+}
+fn diff(ui: &mut Ui<'_>, s: &mut State) {
+    let full = s.files_only;
+    let mut hide_numbers = s.editor.hide_numbers;
+    let mut operation = None;
+    let Some(f) = s.selected_file() else {
+        center(
+            ui,
+            if s.busy() {
+                "正在读取…"
+            } else if full && !s.editor.search.trim().is_empty() {
+                "没有匹配的文件"
+            } else if s.commit.is_none() {
+                "工作区干净，暂无更改"
+            } else {
+                "没有选中的文件"
+            },
+        );
+        return;
+    };
+    let patch = &s.patch;
+    ui.row()
+        .w_fill()
+        .h(if full { 28 } else { 30 })
+        .px(if full { 6 } else { 11 })
+        .gap(8)
+        .bg(if full { composer::BAR } else { PANEL })
+        .children(|ui| {
+            if full {
+                badge(ui, f.code);
+                ui.text(&f.path)
+                    .w_fill()
+                    .truncate()
+                    .font_bold()
+                    .text_size(12)
+                    .selectable();
+                let trigger = ui
+                    .button("")
+                    .icon(I::Settings)
+                    .icon_end(I::ChevronDown)
+                    .outline()
+                    .small()
+                    .aria_label("差异显示设置")
+                    .response();
+                ui.dropdown_menu(&trigger).children(|ui| {
+                    if ui.menu_item("显示行号").checked(!hide_numbers).clicked() {
+                        hide_numbers = !hide_numbers;
+                    }
+                });
+                let more = ui
+                    .button("")
+                    .icon(I::More)
+                    .ghost()
+                    .small()
+                    .aria_label("更多操作")
+                    .response();
+                ui.dropdown_menu(&more).children(|ui| {
+                    if ui.menu_item("复制相对路径").clicked() {
+                        ui.copy_text(&f.path);
+                    }
+                    if ui.menu_item("复制完整路径").clicked() {
+                        ui.copy_text(s.repo.root.join(&f.path).display());
+                    }
+                    if ui
+                        .menu_item("复制差异文本")
+                        .disabled(patch.lines.is_empty())
+                        .clicked()
+                    {
+                        let mut data = String::new();
+                        for l in &patch.lines {
+                            if l.kind != '@' {
+                                data.push(l.kind);
+                            }
+                            data.push_str(&l.text);
+                            data.push('\n');
+                        }
+                        ui.copy_text(data);
+                    }
+                });
+                return;
+            }
+            ui.icon(I::FileCode).size(16).text_color(BLUE);
+            ui.text(&f.path)
+                .w_fill()
+                .truncate()
+                .font_medium()
+                .selectable();
+            ui.text(match s.selected.as_ref().map(|p| &p.0) {
+                Some(Source::Work) => "工作区",
+                Some(Source::Index) => "暂存区",
+                _ => "只读",
+            })
+            .text_size(12)
+            .muted();
+            if !patch.lines.is_empty() {
+                ui.text(format_args!("+{}", patch.adds))
+                    .text_color(TEAL)
+                    .mono()
+                    .font_semibold();
+                ui.text(format_args!("−{}", patch.dels))
+                    .text_color(RED)
+                    .mono()
+                    .font_semibold();
+            }
+        });
+    rule(ui);
+    if !patch.note.is_empty() {
+        center(ui, &patch.note);
+        s.editor.hide_numbers = hide_numbers;
+        return;
+    }
+    let key = (
+        &f.path,
+        &s.commit,
+        s.selected.as_ref().map(|v| matches!(v.0, Source::Index)),
+    );
+    ui.key(key, |ui| {
+        let view_width = (ui.available_width() - 9.).max(260.);
+        let min_width = patch
+            .lines
+            .iter()
+            .map(|l| l.text.chars().count())
+            .max()
+            .unwrap_or_default()
+            .min(16384) as f32
+            * if full { 7. } else { 8. }
+            + if full { 96. } else { 135. };
+        ui.scroll().both_axes().fill().children(|ui| {
+            ui.column().fill().min_w(min_width).children(|ui| {
+                ui.list(patch.lines.len())
+                    .row_height(if full { 20 } else { 21 })
+                    .fill()
+                    .show(|ui, i| {
+                        let line = &patch.lines[i];
+                        if line.kind == '@' {
+                            if full {
+                                let n = patch.headers.binary_search(&i).unwrap_or(0) + 1;
+                                let in_index = matches!(s.selected, Some((Source::Index, _)));
+                                ui.row()
+                                    .w(view_width)
+                                    .h_fill()
+                                    .px(6)
+                                    .gap(5)
+                                    .bg(Color::hex(0xf9f9f9))
+                                    .children(|ui| {
+                                        if !hide_numbers && view_width > 345. {
+                                            ui.column().w(65).children(|_| {});
+                                        }
+                                        if let Some(hunk) = patch.hunk(f, n) {
+                                            ui.text(hunk.label())
+                                                .text_color(MUTED)
+                                                .text_size(11)
+                                                .w_fill()
+                                                .truncate();
+                                            if ui
+                                                .button(if in_index {
+                                                    "取消暂存区块"
+                                                } else {
+                                                    "暂存区块"
+                                                })
+                                                .outline()
+                                                .small()
+                                                .clicked()
+                                            {
+                                                operation = Some((
+                                                    if in_index {
+                                                        git::HunkOp::Unstage
+                                                    } else {
+                                                        git::HunkOp::Stage
+                                                    },
+                                                    hunk.clone(),
+                                                ));
+                                            }
+                                            if !in_index
+                                                && ui.button("丢弃区块").outline().small().clicked()
+                                            {
+                                                operation = Some((git::HunkOp::Discard, hunk));
+                                            }
+                                        } else {
+                                            ui.text(format_args!("块 {n}   {}", line.text))
+                                                .text_size(11)
+                                                .text_color(MUTED)
+                                                .truncate();
+                                        }
+                                    });
+                                return;
+                            }
+                            ui.row()
+                                .fill()
+                                .px(12)
+                                .bg(Color::hex(0xeff6ff))
+                                .children(|ui| {
+                                    ui.text(&line.text).text_color(BLUE).mono().text_size(12);
+                                });
+                            return;
+                        }
+                        let (bg, fg, gutter) = match line.kind {
+                            '+' => (
+                                Color::hex(0xe2f8e9),
+                                Color::hex(0x116338),
+                                Color::hex(0xcaf0d7),
+                            ),
+                            '-' => (
+                                Color::hex(0xffe8e8),
+                                Color::hex(0x9b2430),
+                                Color::hex(0xffd7d9),
+                            ),
+                            _ => (WHITE, INK, Color::hex(0xf7f9fb)),
+                        };
+                        let bg = if full {
+                            match line.kind {
+                                '+' => Color::hex(0xdcffdc),
+                                '-' => Color::hex(0xffe8e8),
+                                _ => WHITE,
+                            }
+                        } else {
+                            bg
+                        };
+                        let fg = if full { INK } else { fg };
+                        ui.row()
+                            .fill()
+                            .gap(if full { 4 } else { 9 })
+                            .bg(bg)
+                            .mono()
+                            .text_size(if full { 12 } else { 13 })
+                            .children(|ui| {
+                                if !full || !hide_numbers {
+                                    ui.row()
+                                        .w(if full { 72 } else { 104 })
+                                        .h_fill()
+                                        .pr(5)
+                                        .bg(if full { WHITE } else { gutter })
+                                        .text_color(MUTED)
+                                        .text_size(if full { 11 } else { 12 })
+                                        .children(|ui| {
+                                            for n in [line.old, line.new] {
+                                                ui.text(
+                                                    n.map(|v| v.to_string()).unwrap_or_default(),
+                                                )
+                                                .w(if full { 33 } else { 48 })
+                                                .text_align(Align::End);
+                                            }
+                                        });
+                                }
+                                ui.text(line.kind).w(10).text_color(fg);
+                                ui.text(&line.text).text_color(fg).selectable();
+                            });
+                    });
+            });
+        });
+    });
+    s.editor.hide_numbers = hide_numbers;
+    if let Some((op, hunk)) = operation {
+        if op == git::HunkOp::Discard {
+            s.editor.discard = Some(hunk);
+            ui.open_dialog("discard-hunk");
+        } else {
+            s.request(Job::Write(Action::Hunk(op, hunk)));
+        }
+    }
+}
+pub fn show(ui: &mut Ui<'_>, s: &mut State, width: &mut f32, height: &mut f32) {
+    ui.resizable(width)
+        .min(if s.files_only { 340 } else { 255 })
+        .min_rest(if s.files_only { 305 } else { 360 })
+        .first(|ui| files(ui, s, height))
+        .second(|ui| diff(ui, s));
+}

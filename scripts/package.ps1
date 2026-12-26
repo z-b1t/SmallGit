@@ -13,7 +13,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Could not read dependency metadata' }
     $project = $metadata | ConvertFrom-Json -AsHashtable
     $exe = Join-Path $project.target_directory 'release/gittools.exe'
-    $staging = Join-Path $project.target_directory ('package-' + [guid]::NewGuid().ToString('N'))
+    $staging = Join-Path $project.target_directory ('packages/package-' + [guid]::NewGuid().ToString('N'))
     $licenses = Join-Path $staging 'licenses'
     New-Item -ItemType Directory -Path $licenses | Out-Null
     Copy-Item -LiteralPath $exe -Destination (Join-Path $staging 'GitTools.exe')
@@ -33,7 +33,9 @@ try {
         "$key    $($package.license)    $($package.repository)"
     }
     $index | Set-Content -LiteralPath (Join-Path $licenses 'dependencies.txt') -Encoding utf8
-    $archive = Join-Path $root 'GitTools-Windows-x64.zip'
+    $dist = Join-Path $root 'dist'
+    New-Item -ItemType Directory -Path $dist -Force | Out-Null
+    $archive = Join-Path $dist 'GitTools-Windows-x64.zip'
     Compress-Archive -Path (Join-Path $staging '*') -DestinationPath $archive -Force
     Copy-Item -LiteralPath $exe -Destination (Join-Path $root 'GitTools.exe') -Force
     Get-Item -LiteralPath $archive | Select-Object FullName,Length
