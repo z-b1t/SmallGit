@@ -2,9 +2,18 @@
 
 轻量 Git 桌面客户端，支持 Windows x64 和 macOS Apple Silicon 试用版。由 Rust 和 CPUI 0.4.3 构建，调用本机 Git。当前版本为 0.5.1。
 
+## 下载
+
+在 [GitHub Releases](https://github.com/z-b1t/SmallGit/releases/latest) 下载最新版，也可以直接选择平台。
+
+- [Windows x64](https://github.com/z-b1t/SmallGit/releases/latest/download/GitTools-Windows-x64.zip) 解压后运行 `GitTools.exe`。
+- [macOS Apple Silicon](https://github.com/z-b1t/SmallGit/releases/latest/download/GitTools-macOS-arm64.zip) 适用于 macOS 13 及以上版本的 Apple 芯片 Mac。
+
+两个版本都需要本机安装 Git。下载页面同时提供 `SHA256SUMS.txt` 供核对文件。
+
 ## macOS 试用版
 
-适用于 Apple Silicon，部署目标为 macOS 13.0。进入 [GitHub Actions](https://github.com/z-b1t/SmallGit/actions/workflows/macos-arm64.yml)，选择成功的构建，在 Artifacts 下载 `GitTools-macOS-arm64.zip`。解压后将 `GitTools.app` 拖到“应用程序”。CI 产物使用临时签名，未经过 Apple 公证。系统可能拦截下载的试用版，建议在受信任的 Mac 上从源码构建。
+解压后将 `GitTools.app` 拖到“应用程序”。CI 产物使用临时签名，未经过 Apple 公证。系统可能拦截下载的试用版，建议在受信任的 Mac 上从源码构建。
 
 首次使用需安装 Git。可在终端执行 `xcode-select --install` 安装命令行工具，或使用 Homebrew Git。程序会查找 PATH 和常见安装位置，设置中可以指定 Git 绝对路径。设置、最近仓库和标签记录位于 `~/Library/Application Support/GitTools/`。下文的 Ctrl 快捷键在 Mac 上使用 ⌘，刷新可用 ⌘R 或 F5。
 
@@ -18,7 +27,7 @@ cargo test --release --locked --target aarch64-apple-darwin
 bash scripts/package-macos.sh
 ```
 
-推送到 `macos-arm64`、`master` 或推送 `v*` 标签会触发测试和打包。工作流进入默认分支后也可手动触发。产物保留 30 天，不自动发布 Release。可通过仓库变量 `MACOS_BUILD_RUNNER` 选择 GitHub 的 macOS 运行器。测试使用运行器本机架构，应用始终指定 `aarch64-apple-darwin` 并用 `lipo` 检查为纯 arm64。
+推送代码到含有工作流的 `macos-arm64` 或 `master` 分支会触发 Mac 测试和打包。Actions 中的测试包保留 30 天。可通过仓库变量 `MACOS_BUILD_RUNNER` 选择 GitHub 的 macOS 运行器。测试使用运行器本机架构，应用始终指定 `aarch64-apple-darwin` 并用 `lipo` 检查为纯 arm64。
 
 本地脚本生成 `dist/GitTools-macOS-arm64.zip`。正式分发时在已配置的 Mac 上同时提供 `MACOS_SIGN_IDENTITY`（Developer ID Application）和 `MACOS_NOTARY_PROFILE`（notarytool 钥匙串配置名），脚本会签名、提交公证并附加票据。
 
@@ -132,5 +141,16 @@ pwsh -File scripts/package.ps1
 ```
 
 打包脚本更新根目录的 `GitTools.exe`，并生成 `dist/GitTools-Windows-x64.zip`。
+
+## 发布 Windows 和 macOS 版本
+
+在包含 `.github/workflows/release.yml` 的分支上更新 `Cargo.toml` 中的版本号、`Cargo.lock` 和本文档，提交并推送。确认当前提交是准备发布的版本，再推送同名版本标签。例如发布 0.5.2 时运行以下命令。
+
+```sh
+git tag v0.5.2
+git push origin refs/tags/v0.5.2
+```
+
+只有与项目版本一致的 `vX.Y.Z` 标签会发布。GitHub Actions 分别测试并打包 Windows x64 和 macOS arm64，校验两个 ZIP 后将它们和 SHA-256 校验清单一起发布到同一个 Release。首次发布 v0.5.1 复用已通过测试的 Mac 包。普通分支推送不会发布。
 
 运行 `cargo test --release --locked` 会执行主程序的界面测试和 Git 集成测试。也可用 `--bin gittools` 或 `--test real_git` 分别运行。设置 `GITTOOLS_SCREENSHOTS=1` 后，界面测试会将截图导出到 `target/test-artifacts/screenshots/`。测试只写入自行创建的临时仓库，远程测试使用本机临时裸仓库。旧原型的测试单独使用 `cargo test --locked --manifest-path tests/prototype/Cargo.toml`。

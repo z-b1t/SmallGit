@@ -1,0 +1,138 @@
+name: GitTools Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      mac_run: ${{ steps.check.outputs.mac_run }}
+      mac_sha256: ${{ steps.check.outputs.mac_sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: check
+        name: Check the release tag against Cargo.toml
+        shell: bash
+        run: |
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')"
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ || "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Expected a stable version tag matching Cargo.toml (v$version)"
+            exit 1
+          fi
+
+          # The first Mac ZIP was built before the release workflow was added.
+          # Reuse only that run, with unchanged application and packaging sources.
+          if [[ "$GITHUB_REF_NAME" == v0.5.1 ]]; then
+            git diff --exit-code f13f882f4aff72477840d5d35791f38ab4bd5355 HEAD -- . ':!README.md' ':!.github/workflows/*'
+            echo 'mac_run=51960858016' >> "$GITHUB_OUTPUT"
+            echo 'mac_sha256=dd8bdf1619685183e96de9a3fbe0ce7c8751e6e8427c6d4b75afc4bfd1fd6d34' >> "$GITHUB_OUTPUT"
+          fi
+
+  windows:
+    needs: version
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Set up Rust for Windows x64
+        run: |
+          rustup toolchain install 1.96.0-x86_64-pc-windows-msvc --profile minimal
+          if ($LASTEXITCODE -ne 0) { throw 'Could not install Rust' }
+          "RUSTUP_TOOLCHAIN=1.96.0-x86_64-pc-windows-msvc" >> $env:GITHUB_ENV
+          git --version
+      - name: Run Git and UI tests
+        run: cargo test --release --locked --no-fail-fast -- --test-threads=1
+      - name: Package Windows x64
+        run: ./scripts/package.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          path: dist/GitTools-Windows-x64.zip
+          archive: false
+          if-no-files-found: error
+          retention-days: 30
+
+  macos:
+    needs: version
+    if: needs.version.outputs.mac_run == ''
+    uses: ./.github/workflows/macos-arm64.yml
+
+  publish:
+    needs: [version, windows, macos]
+    if: >-
+      !cancelled() && needs.version.result == 'success' && needs.windows.result == 'success' &&
+      (needs.macos.result == 'success' ||
+       (needs.macos.result == 'skipped' && needs.version.outputs.mac_run != ''))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Download Windows ZIP
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: GitTools-Windows-x64.zip
+          skip-decompress: true
+      - name: Download macOS ZIP
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: GitTools-macOS-arm64.zip
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.version.outputs.mac_run || github.run_id }}
+          skip-decompress: true
+      - name: Verify both ZIP files and generate checksums
+        env:
+          MAC_SHA256: ${{ needs.version.outputs.mac_sha256 }}
+        shell: bash
+        run: |
+          if [[ -n "$MAC_SHA256" ]]; then
+            echo "$MAC_SHA256  GitTools-macOS-arm64.zip" | sha256sum --check -
+          fi
+          unzip -tq GitTools-Windows-x64.zip
+          unzip -tq GitTools-macOS-arm64.zip
+          python3 - <<'PY'
+          import struct
+          from zipfile import ZipFile
+
+          with ZipFile('GitTools-Windows-x64.zip') as archive:
+              exe = archive.read('GitTools.exe')
+              offset, = struct.unpack_from('<I', exe, 60)
+              if exe[:2] != b'MZ' or exe[offset:offset+6] != b'PE\0\0\x64\x86':
+                  raise SystemExit('Expected an x64 Windows executable')
+          with ZipFile('GitTools-macOS-arm64.zip') as archive:
+              app = archive.getinfo('GitTools.app/Contents/MacOS/GitTools')
+              if not (app.external_attr >> 16) & 0o111 or archive.read(app)[:8] != bytes.fromhex('cffaedfe0c000001'):
+                  raise SystemExit('Expected an executable arm64 Mach-O binary')
+          PY
+          sha256sum GitTools-Windows-x64.zip GitTools-macOS-arm64.zip | tee SHA256SUMS.txt
+      - name: Publish the release with both packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          cat > notes.md <<'NOTES'
+          ## 下载与安装
+
+          - **Windows x64** 下载 `GitTools-Windows-x64.zip`，解压后运行 `GitTools.exe`。需要安装 Git for Windows。
+          - **macOS 13+ · Apple Silicon** 下载 `GitTools-macOS-arm64.zip`，解压后将 `GitTools.app` 拖入“应用程序”。请先安装 Git。此 Mac 试用版使用临时签名，尚未经过 Apple 公证，系统可能拦截首次启动。
+
+          两个安装包的 SHA-256 校验值见 `SHA256SUMS.txt`。
+          NOTES
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "GitTools $GITHUB_REF_NAME" \
+            --notes-file notes.md GitTools-Windows-x64.zip GitTools-macOS-arm64.zip SHA256SUMS.txt
+          gh release view "$GITHUB_REF_NAME" --json url,assets --jq '.url, (.assets[] | .name + " " + .digest)'

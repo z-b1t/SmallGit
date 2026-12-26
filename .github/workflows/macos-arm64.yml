@@ -3,7 +3,14 @@ name: GitTools macOS arm64
 on:
   push:
     branches: [master, macos-arm64]
-    tags: ['v*']
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - 'Cargo.*'
+      - 'build.rs'
+      - 'packaging/macos/**'
+      - 'scripts/package-macos.sh'
+  workflow_call:
   workflow_dispatch:
 
 permissions:
