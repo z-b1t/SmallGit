@@ -26,7 +26,7 @@ pub const LOG: &[History] = &[
     entry!(
         "76fad0c",
         "12-26 12:38",
-        "林舟",
+        "示例用户 A",
         "优化背包物品的堆叠逻辑",
         "Assets/Scripts/Game/ItemStack.cs",
         "-return count + amount;\n+return Math.Min(count + amount, limit);"
@@ -34,7 +34,7 @@ pub const LOG: &[History] = &[
     entry!(
         "387158b",
         "12-26 11:06",
-        "林舟",
+        "示例用户 A",
         "合并分支 feature/inventory",
         "Assets/Scripts/Game/Inventory.cs",
         "-public int Capacity = 12;\n+public int Capacity = 24;"
@@ -42,7 +42,7 @@ pub const LOG: &[History] = &[
     entry!(
         "de7f4dc",
         "12-26 10:49",
-        "陈旭",
+        "示例用户 B",
         "调整物品栏容量与默认格数",
         "Assets/Scripts/Game/Inventory.cs",
         "-public int Capacity = 12;\n+public int Capacity = 24;"
@@ -50,7 +50,7 @@ pub const LOG: &[History] = &[
     entry!(
         "9c863f0",
         "12-26 09:54",
-        "陈旭",
+        "示例用户 B",
         "添加道具拾取音效",
         "Assets/Scripts/Audio/Sound.cs",
         "+audio.Play(pickupClip);"
@@ -58,7 +58,7 @@ pub const LOG: &[History] = &[
     entry!(
         "b477dc4",
         "12-25 20:42",
-        "林舟",
+        "示例用户 A",
         "修复读取存档后角色位置偏移的问题",
         "Assets/Scripts/Game/Player.cs",
         "-transform.position += spawn;\n+transform.position = spawn;"
@@ -66,7 +66,7 @@ pub const LOG: &[History] = &[
     entry!(
         "c9101f9",
         "12-25 20:11",
-        "陈旭",
+        "示例用户 B",
         "更新物品图标的导入配置",
         "Assets/Art/Items.png.meta",
         "-  filterMode: 1\n+  filterMode: 0"
@@ -74,7 +74,7 @@ pub const LOG: &[History] = &[
     entry!(
         "912c8dd",
         "12-25 19:52",
-        "林舟",
+        "示例用户 A",
         "添加游戏存档与自动保存",
         "Assets/Scripts/Game/SaveManager.cs",
         "+void OnApplicationQuit()\n+{\n+    Save();\n+}"
@@ -82,7 +82,7 @@ pub const LOG: &[History] = &[
     entry!(
         "e46e5e3",
         "12-25 18:24",
-        "林舟",
+        "示例用户 A",
         "更新测试版本号",
         "ProjectSettings/ProjectSettings.asset",
         "-  bundleVersion: 0.7.1\n+  bundleVersion: 0.8.0"
@@ -90,7 +90,7 @@ pub const LOG: &[History] = &[
     entry!(
         "300c54e",
         "12-25 17:58",
-        "叶晓",
+        "示例用户 C",
         "合并分支 fix/camera",
         "Assets/Scripts/Camera/Follow.cs",
         "-target = player.position;\n+target = player.position + offset;"
@@ -98,7 +98,7 @@ pub const LOG: &[History] = &[
     entry!(
         "6ee0301",
         "12-25 16:37",
-        "叶晓",
+        "示例用户 C",
         "修正相机跟随时的垂直偏移",
         "Assets/Scripts/Camera/Follow.cs",
         "-target = player.position;\n+target = player.position + offset;"
@@ -106,7 +106,7 @@ pub const LOG: &[History] = &[
     entry!(
         "67b7906",
         "12-25 16:15",
-        "叶晓",
+        "示例用户 C",
         "限制镜头缩放范围",
         "Assets/Scripts/Camera/Zoom.cs",
         "-size += input;\n+size = Mathf.Clamp(size + input, 2f, 8f);"
@@ -114,7 +114,7 @@ pub const LOG: &[History] = &[
     entry!(
         "c4f4743",
         "12-25 15:48",
-        "林舟",
+        "示例用户 A",
         "整理场景资源目录",
         "Assets/Scenes/Game.unity",
         "-  m_Name: Scene\n+  m_Name: Game"
@@ -122,7 +122,7 @@ pub const LOG: &[History] = &[
     entry!(
         "4c5a9b7",
         "12-25 15:10",
-        "陈旭",
+        "示例用户 B",
         "调整角色初始移动速度",
         "Assets/Scripts/Game/Player.cs",
         "-speed = 3f;\n+speed = 4f;"
@@ -130,7 +130,7 @@ pub const LOG: &[History] = &[
     entry!(
         "00d19fc",
         "12-25 14:32",
-        "林舟",
+        "示例用户 A",
         "增加关卡切换时的淡入效果",
         "Assets/Scripts/UI/ScenePanel.cs",
         "+panel.FadeIn(0.2f);"
@@ -138,7 +138,7 @@ pub const LOG: &[History] = &[
     entry!(
         "9c3e5a9",
         "12-25 13:12",
-        "陈旭",
+        "示例用户 B",
         "补充开发环境说明",
         "README.md",
         "+## 本地开发\n+使用 Unity Hub 打开项目。"
@@ -146,7 +146,7 @@ pub const LOG: &[History] = &[
     entry!(
         "253008e",
         "12-25 11:56",
-        "林舟",
+        "示例用户 A",
         "配置键盘与手柄输入映射",
         "Assets/Scripts/Input.cs",
         "+jump = input.GetButtonDown(\"Jump\");"
@@ -154,7 +154,7 @@ pub const LOG: &[History] = &[
     entry!(
         "1bb1b8a",
         "12-25 10:35",
-        "林舟",
+        "示例用户 A",
         "初始化游戏场景",
         "Assets/Scenes/Game.unity",
         "+  m_Name: Scene"
@@ -162,7 +162,7 @@ pub const LOG: &[History] = &[
     entry!(
         "e365ee1",
         "12-25 09:03",
-        "林舟",
+        "示例用户 A",
         "创建项目",
         "README.md",
         "+# TapTap"

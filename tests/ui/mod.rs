@@ -45,7 +45,7 @@ fn fixture() -> (Fixture, Git) {
     );
     let git = Git::new(root);
     for (key, value) in [
-        ("user.name", "林舟"),
+        ("user.name", "示例用户 A"),
         ("user.email", "ui@example.invalid"),
         ("core.hooksPath", "disabled-hooks"),
         ("core.autocrlf", "false"),
@@ -77,7 +77,7 @@ fn prepare(git: &Git) {
     );
     git.read(&["tag", "v0.8.0"]).unwrap();
     git.read(&["switch", "-c", "feature/inventory"]).unwrap();
-    git.read(&["config", "user.name", "陈旭"]).unwrap();
+    git.read(&["config", "user.name", "示例用户 B"]).unwrap();
     change(
         "Assets/Scripts/Game/Inventory.cs",
         "class Inventory {}\n",
@@ -89,7 +89,7 @@ fn prepare(git: &Git) {
         "调整物品栏容量与默认格数",
     );
     git.read(&["switch", "main"]).unwrap();
-    git.read(&["config", "user.name", "林舟"]).unwrap();
+    git.read(&["config", "user.name", "示例用户 A"]).unwrap();
     change(
         "Assets/Scripts/Game/SaveManager.cs",
         "class SaveManager {}\n",
