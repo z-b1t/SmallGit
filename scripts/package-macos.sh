@@ -1,0 +1,46 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if [[ "$(uname -s)" != Darwin || "$(uname -m)" != arm64 ]]; then
+  echo "请在 Apple Silicon Mac 上执行此脚本。" >&2
+  exit 1
+fi
+
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.0}"
+target=aarch64-apple-darwin
+cargo build --release --locked --target "$target"
+mkdir -p dist
+stage="$(mktemp -d "$PWD/dist/.macos.XXXXXXXX")"
+trap 'rm -rf -- "$stage"' EXIT
+app="$stage/GitTools.app"
+zip="$stage/GitTools-macOS-arm64.zip"
+
+cargo metadata --format-version 1 --locked --filter-platform "$target" |
+  python3 packaging/macos/bundle.py "$app" "$target"
+plutil -lint "$app/Contents/Info.plist"
+test "$(lipo -archs "$app/Contents/MacOS/GitTools")" = arm64
+xcrun swift packaging/macos/icon.swift "$stage/GitTools.iconset"
+iconutil -c icns "$stage/GitTools.iconset" -o "$app/Contents/Resources/GitTools.icns"
+
+# Sign only after all files have been assembled. CI builds use ad hoc signing.
+if [[ -n "${MACOS_SIGN_IDENTITY:-}" || -n "${MACOS_NOTARY_PROFILE:-}" ]]; then
+  : "${MACOS_SIGN_IDENTITY:?Missing Developer ID Application identity}"
+  : "${MACOS_NOTARY_PROFILE:?Missing notarytool keychain profile}"
+  codesign --force --options runtime --timestamp --sign "$MACOS_SIGN_IDENTITY" "$app"
+  ditto -c -k --keepParent "$app" "$stage/submit.zip"
+  xcrun notarytool submit "$stage/submit.zip" --keychain-profile "$MACOS_NOTARY_PROFILE" --wait
+  xcrun stapler staple "$app"
+  xcrun stapler validate "$app"
+else
+  codesign --force --sign - "$app"
+fi
+
+ditto -c -k --keepParent "$app" "$zip"
+ditto -x -k "$zip" "$stage/check"
+restored="$stage/check/GitTools.app"
+test -x "$restored/Contents/MacOS/GitTools"
+test -s "$restored/Contents/Resources/GitTools.icns"
+test -s "$restored/Contents/Resources/licenses/dependencies.txt"
+codesign --verify --strict --verbose=2 "$restored"
+mv -f "$zip" dist/GitTools-macOS-arm64.zip
+shasum -a 256 dist/GitTools-macOS-arm64.zip

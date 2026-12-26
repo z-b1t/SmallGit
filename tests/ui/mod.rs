@@ -30,6 +30,8 @@ fn fixture() -> (Fixture, Git) {
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     fs::create_dir(&path).unwrap();
+    #[cfg(target_os = "macos")]
+    let path = path.canonicalize().unwrap();
     let tmp = Fixture(path.clone());
     let root = path.join("TapTap");
     fs::create_dir(&root).unwrap();

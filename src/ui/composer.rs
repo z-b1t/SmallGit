@@ -42,7 +42,7 @@ pub fn open_comparison(ui: &mut Ui<'_>, url: &str) {
     #[cfg(windows)]
     let cmd = "explorer.exe";
     #[cfg(target_os = "macos")]
-    let cmd = "open";
+    let cmd = "/usr/bin/open";
     #[cfg(not(any(windows, target_os = "macos")))]
     let cmd = "xdg-open";
     if std::process::Command::new(cmd).arg(url).spawn().is_err() {

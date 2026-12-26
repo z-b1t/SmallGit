@@ -297,6 +297,9 @@ impl Form {
         let wake = ui.waker();
         thread::spawn(move || {
             let version = git.version();
+            #[cfg(target_os = "macos")]
+            let version =
+                version.and_then(|v| Ok(format!("{v}  ·  {}", git.git_program()?.display())));
             let mut authors = Vec::new();
             if read_authors && version.is_ok() {
                 authors.push(git.identity(false));
@@ -341,6 +344,13 @@ impl Form {
     fn save(&mut self, file: Option<&Path>, s: &State) -> git::Result<bool> {
         self.values.validate()?;
         for (name, path) in self.values.programs() {
+            #[cfg(target_os = "macos")]
+            if !(git::is_executable(Path::new(path))
+                || matches!(name, "编辑器" | "终端") && external::is_app(Path::new(path)))
+            {
+                return Err(format!("请为{name}选择可执行程序。"));
+            }
+            #[cfg(not(target_os = "macos"))]
             if !Path::new(path).is_file() {
                 return Err(format!("{name}程序不存在，请检查路径。"));
             }
@@ -400,7 +410,12 @@ impl Form {
         let v = &mut self.values;
         let mut detect = false;
         section(ui, "Git 可执行文件", |ui| {
-            program(ui, "git", &mut v.git_path, "留空时使用系统 PATH 中的 Git");
+            let placeholder = if cfg!(target_os = "macos") {
+                "留空时自动查找 Homebrew 或系统 Git"
+            } else {
+                "留空时使用系统 PATH 中的 Git"
+            };
+            program(ui, "git", &mut v.git_path, placeholder);
             ui.row().w_fill().gap(8).children(|ui| {
                 let (status, color, icon) = if self.checking.is_some() {
                     ("正在检测 Git…", MUTED, I::Clock)
@@ -419,6 +434,8 @@ impl Form {
                     .truncate()
                     .tooltip(status);
                 if ui.button("自动检测").outline().small().w(86).clicked() {
+                    #[cfg(target_os = "macos")]
+                    Git::reset_auto_git();
                     v.git_path.clear();
                     detect = true;
                 }
@@ -608,12 +625,10 @@ fn program(ui: &mut Ui<'_>, key: &'static str, path: &mut String, placeholder: &
                 .outline()
                 .clicked()
             {
-                ui.show_file_dialog(
-                    key,
-                    cpui::FileDialog::open_file()
-                        .title("选择可执行文件")
-                        .filter("程序", &["exe"]),
-                );
+                let picker = cpui::FileDialog::open_file().title("选择可执行文件");
+                #[cfg(not(target_os = "macos"))]
+                let picker = picker.filter("程序", &["exe"]);
+                ui.show_file_dialog(key, picker);
             }
         });
     });
@@ -819,6 +834,7 @@ fn tools(ui: &mut Ui<'_>, v: &mut Settings) {
             &[
                 (Editor::VSCode, "VS Code"),
                 (Editor::Rider, "Rider"),
+                #[cfg(not(target_os = "macos"))]
                 (Editor::VisualStudio, "Visual Studio"),
                 (Editor::Custom, "自定义"),
             ],
@@ -832,9 +848,15 @@ fn tools(ui: &mut Ui<'_>, v: &mut Settings) {
             "",
             &mut v.terminal,
             &[
+                #[cfg(target_os = "macos")]
+                (Terminal::MacTerminal, "终端 (Terminal)"),
+                #[cfg(not(target_os = "macos"))]
                 (Terminal::PowerShell, "PowerShell"),
+                #[cfg(not(target_os = "macos"))]
                 (Terminal::CommandPrompt, "CMD"),
+                #[cfg(not(target_os = "macos"))]
                 (Terminal::GitBash, "Git Bash"),
+                #[cfg(not(target_os = "macos"))]
                 (Terminal::WindowsTerminal, "Windows Terminal"),
                 (Terminal::Custom, "自定义"),
             ],
@@ -848,7 +870,11 @@ fn tools(ui: &mut Ui<'_>, v: &mut Settings) {
             "",
             &mut v.compare,
             &[
+                #[cfg(target_os = "macos")]
+                (Compare::VSCode, "VS Code"),
+                #[cfg(not(target_os = "macos"))]
                 (Compare::BeyondCompare, "Beyond Compare"),
+                #[cfg(not(target_os = "macos"))]
                 (Compare::WinMerge, "WinMerge"),
                 (Compare::Custom, "自定义"),
             ],
@@ -856,6 +882,11 @@ fn tools(ui: &mut Ui<'_>, v: &mut Settings) {
         if v.compare == Compare::Custom {
             program(ui, "compare", &mut v.compare_path, "比较工具程序路径");
         }
+        #[cfg(target_os = "macos")]
+        hint(
+            ui,
+            "编辑器和终端可选 .app。比较和冲突工具请选择等待文件关闭后再退出的命令行程序。",
+        );
         hint(
             ui,
             "在「仓库」菜单打开编辑器或终端，右键文件可比较两个版本的副本。",

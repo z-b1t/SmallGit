@@ -36,6 +36,11 @@ const HEADER: Color = Color::hex(0x0b489f);
 const TITLE_HEIGHT: u32 = if cfg!(windows) { 30 } else { 0 };
 const HISTORY_MIN_HEIGHT: f32 = 200.;
 const SPLITTER: f32 = 5.;
+const REFRESH_KEY: &str = if cfg!(target_os = "macos") {
+    "⌘R"
+} else {
+    "F5"
+};
 
 struct Desktop {
     preferences: preferences::Panel,
@@ -168,6 +173,7 @@ impl App for Desktop {
             } else if s.ready() && ui.shortcut_pressed(Shortcut::command('w')) {
                 s.close_tab = true;
             } else if ui.key_pressed(Key::F5)
+                || (cfg!(target_os = "macos") && ui.shortcut_pressed(Shortcut::command('r')))
                 || (s.settings.refresh_focus
                     && focused
                     && !self.focused
@@ -215,7 +221,11 @@ impl App for Desktop {
                             if s.busy() {
                                 "正在读取仓库…"
                             } else {
-                                "无法读取仓库，按 F5 重试。草稿已保留。"
+                                if cfg!(target_os = "macos") {
+                                    "无法读取仓库，按 ⌘R 重试。草稿已保留。"
+                                } else {
+                                    "无法读取仓库，按 F5 重试。草稿已保留。"
+                                }
                             },
                         );
                     } else if s.ready() {

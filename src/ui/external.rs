@@ -8,6 +8,13 @@ use std::{
 };
 use tempfile::TempDir;
 
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos::{comparison, editor};
+#[cfg(target_os = "macos")]
+pub(super) use macos::{is_app, terminal};
+
 pub enum Open {
     Editor(Option<String>),
     Terminal,
@@ -24,6 +31,7 @@ pub fn open(ui: &mut Ui<'_>, s: &mut State, tool: Open) {
 }
 
 // Resolve known executables outside the checkout. Never pass a file name through a shell.
+#[cfg(not(target_os = "macos"))]
 fn find(names: &[&str], locations: &[(&str, &str)]) -> git::Result<PathBuf> {
     let paths = env::var_os("PATH").unwrap_or_default();
     let mut candidates = locations
@@ -40,6 +48,7 @@ fn find(names: &[&str], locations: &[(&str, &str)]) -> git::Result<PathBuf> {
         })
 }
 
+#[cfg(not(target_os = "macos"))]
 fn editor(v: &Settings) -> git::Result<PathBuf> {
     match v.editor {
         Editor::VSCode => find(
@@ -74,6 +83,7 @@ fn editor(v: &Settings) -> git::Result<PathBuf> {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 pub(super) fn terminal(git: &Git) -> git::Result<Command> {
     let v = &git.settings;
     let exe = match v.terminal {
@@ -127,6 +137,7 @@ pub(super) fn terminal(git: &Git) -> git::Result<Command> {
     Ok(cmd)
 }
 
+#[cfg(not(target_os = "macos"))]
 fn comparison(v: &Settings) -> git::Result<Command> {
     let mut cmd = match v.compare {
         Compare::BeyondCompare => Command::new(find(
@@ -277,7 +288,10 @@ impl Open {
         let mut temp = None;
         let mut command = match self {
             Open::Editor(file) => {
+                #[cfg(not(target_os = "macos"))]
                 let mut cmd = Command::new(editor(v)?);
+                #[cfg(target_os = "macos")]
+                let mut cmd = editor(v)?;
                 cmd.arg(match file {
                     None => git.root.clone(),
                     Some(path) => work_file(git, &path)?,
@@ -303,6 +317,13 @@ impl Open {
             .current_dir(&git.root)
             .spawn()
             .map_err(|e| format!("无法启动外部工具，请检查设置。{e}"))?;
+        #[cfg(target_os = "macos")]
+        if command.get_program() == "/usr/bin/open" {
+            if !child.wait().map_err(|e| e.to_string())?.success() {
+                return Err("无法打开应用，请检查是否已安装，或在设置中选择自定义程序。".into());
+            }
+            return Ok(());
+        }
         thread::spawn(move || {
             let _ = child.wait();
             drop(temp);

@@ -152,8 +152,11 @@ impl Default for Library {
         let file = if cfg!(test) {
             None
         } else {
-            std::env::var_os("LOCALAPPDATA")
-                .map(|base| PathBuf::from(base).join("GitTools/recent.txt"))
+            #[cfg(target_os = "macos")]
+            let base = std::env::home_dir().map(|p| p.join("Library/Application Support"));
+            #[cfg(not(target_os = "macos"))]
+            let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+            base.map(|p| p.join("GitTools/recent.txt"))
         };
         Self::load(file)
     }

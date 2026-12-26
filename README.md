@@ -1,8 +1,26 @@
 # GitTools
 
-Windows x64 上的轻量 Git 桌面客户端。由 Rust 和 CPUI 0.4.3 构建，调用本机 Git。当前版本为 0.5.1。
+轻量 Git 桌面客户端，支持 Windows x64 和 macOS Apple Silicon 试用版。由 Rust 和 CPUI 0.4.3 构建，调用本机 Git。当前版本为 0.5.1。
 
-## 运行
+## macOS 试用版
+
+适用于 Apple Silicon，部署目标为 macOS 13.0。进入 [GitHub Actions](https://github.com/z-b1t/SmallGit/actions/workflows/macos-arm64.yml)，选择成功的构建，在 Artifacts 下载 `GitTools-macOS-arm64.zip`。解压后将 `GitTools.app` 拖到“应用程序”。CI 产物使用临时签名，未经过 Apple 公证。系统可能拦截下载的试用版，建议在受信任的 Mac 上从源码构建。
+
+首次使用需安装 Git。可在终端执行 `xcode-select --install` 安装命令行工具，或使用 Homebrew Git。程序会查找 PATH 和常见安装位置，设置中可以指定 Git 绝对路径。设置、最近仓库和标签记录位于 `~/Library/Application Support/GitTools/`。下文的 Ctrl 快捷键在 Mac 上使用 ⌘，刷新可用 ⌘R 或 F5。
+
+外部工具支持 Terminal、VS Code、Rider 及自定义程序。编辑器和终端可选 `.app`，比较默认使用 VS Code 的 `code --wait --diff`。自定义比较和冲突工具须选择等文件关闭后才退出的命令行程序，进程退出时会清理临时文件。
+
+在装有 Xcode 命令行工具和原生 Rust 1.96.0 的 Apple Silicon Mac 上，可在仓库根目录运行以下命令。
+
+```sh
+export MACOSX_DEPLOYMENT_TARGET=13.0
+cargo test --release --locked --target aarch64-apple-darwin
+bash scripts/package-macos.sh
+```
+
+推送到 `macos-arm64`、`master` 或推送 `v*` 标签会触发测试和打包。工作流进入默认分支后也可手动触发。产物保留 30 天，不自动发布 Release。本地脚本生成 `dist/GitTools-macOS-arm64.zip`。正式分发时在已配置的 Mac 上同时提供 `MACOS_SIGN_IDENTITY`（Developer ID Application）和 `MACOS_NOTARY_PROFILE`（notarytool 钥匙串配置名），脚本会签名、提交公证并附加票据。
+
+## Windows 运行
 
 双击 `GitTools.exe` 会恢复上次正常退出时打开的仓库标签、标签顺序和选中的仓库。首次启动或上次已关闭所有标签时显示首页。可以浏览、输入仓库路径，或将文件夹拖到窗口。
 
@@ -96,11 +114,11 @@ Windows x64 上的轻量 Git 桌面客户端。由 Rust 和 CPUI 0.4.3 构建，
 | `tests/real_git/` | 使用临时仓库的 Git 集成测试 |
 | `tests/prototype/` | 早期模拟界面，独立构建和测试 |
 | `docs/` | 原始方案和配图 |
-| `scripts/` | Windows 打包脚本 |
-| `dist/` | 打包生成的 Windows 压缩包 |
+| `scripts/`、`packaging/macos/` | 各平台打包脚本和 macOS 应用资源 |
+| `dist/` | 各平台独立的压缩包 |
 | `target/` | 编译缓存、测试截图、打包中间文件和本地备份 |
 
-## 从源码构建
+## Windows 从源码构建
 
 在源码根目录使用 Rust MSVC 工具链及 Windows C++ 构建工具。本机验证使用 Rust 1.96。
 

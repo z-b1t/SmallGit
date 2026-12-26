@@ -986,6 +986,7 @@ name = "gittools"
 version = "0.5.1"
 dependencies = [
  "cpui",
+ "libc",
  "png",
  "serde",
  "tempfile",

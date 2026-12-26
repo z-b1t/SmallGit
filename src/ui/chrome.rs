@@ -169,7 +169,7 @@ fn run(ui: &mut Ui<'_>, s: &mut State, tool: Tool) {
             #[cfg(windows)]
             let cmd = std::process::Command::new("explorer.exe");
             #[cfg(target_os = "macos")]
-            let cmd = std::process::Command::new("open");
+            let cmd = std::process::Command::new("/usr/bin/open");
             #[cfg(not(any(windows, target_os = "macos")))]
             let cmd = std::process::Command::new("xdg-open");
             let mut cmd = cmd;
@@ -223,9 +223,9 @@ pub fn top(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
             s,
             "文件",
             &[
-                ("打开仓库…   Ctrl+O", Open),
+                (&format!("打开仓库…   {}", Shortcut::command('o')), Open),
                 ("克隆仓库…", CloneRepo),
-                ("关闭仓库   Ctrl+W", Close),
+                (&format!("关闭仓库   {}", Shortcut::command('w')), Close),
             ],
         );
         menu(
@@ -233,9 +233,9 @@ pub fn top(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
             s,
             "查看",
             &[
-                ("文件状态   Ctrl+1", Work),
-                ("提交历史   Ctrl+2", History),
-                ("刷新   F5", Refresh),
+                (&format!("文件状态   {}", Shortcut::command('1')), Work),
+                (&format!("提交历史   {}", Shortcut::command('2')), History),
+                (&format!("刷新   {REFRESH_KEY}"), Refresh),
             ],
         );
         menu(
@@ -457,7 +457,12 @@ pub fn welcome(ui: &mut Ui<'_>, s: &mut State, library: &mut library::Library) {
                 ui.row().w_fill().pt(14).children(|ui| {
                     ui.text("最近打开").font_semibold().text_color(MUTED);
                     ui.spacer();
-                    if ui.button("全部本地仓库   Ctrl+P").ghost().small().clicked() {
+                    if ui
+                        .button(format!("全部本地仓库   {}", Shortcut::command('p')))
+                        .ghost()
+                        .small()
+                        .clicked()
+                    {
                         library.toggle();
                     }
                 });
@@ -771,9 +776,9 @@ pub fn footer(ui: &mut Ui<'_>, s: &State) {
                 ui.text(format_args!("正在{label}…")).text_color(BLUE);
                 stop_button(ui, s);
             } else if s.ready() {
-                ui.text("F5 刷新");
+                ui.text(format_args!("{REFRESH_KEY} 刷新"));
             } else {
-                ui.text("Ctrl+O 打开仓库");
+                ui.text(format_args!("{} 打开仓库", Shortcut::command('o')));
             }
         });
 }

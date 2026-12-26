@@ -22,24 +22,37 @@ pub enum Editor {
     #[default]
     VSCode,
     Rider,
+    #[cfg(not(target_os = "macos"))]
     VisualStudio,
     Custom,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Terminal {
+    #[cfg(target_os = "macos")]
+    #[default]
+    MacTerminal,
+    #[cfg(not(target_os = "macos"))]
     #[default]
     PowerShell,
+    #[cfg(not(target_os = "macos"))]
     CommandPrompt,
+    #[cfg(not(target_os = "macos"))]
     GitBash,
+    #[cfg(not(target_os = "macos"))]
     WindowsTerminal,
     Custom,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Compare {
+    #[cfg(target_os = "macos")]
+    #[default]
+    VSCode,
+    #[cfg(not(target_os = "macos"))]
     #[default]
     BeyondCompare,
+    #[cfg(not(target_os = "macos"))]
     WinMerge,
     Custom,
 }
@@ -106,6 +119,7 @@ impl Settings {
         }
     }
 
+    #[cfg(not(target_os = "macos"))]
     pub fn git_program(&self) -> &str {
         if self.git_path.is_empty() {
             "git"

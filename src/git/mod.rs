@@ -1,5 +1,7 @@
 mod actions;
 mod identity;
+#[cfg(target_os = "macos")]
+mod macos;
 mod operations;
 mod patch;
 mod process;
@@ -9,6 +11,8 @@ use crate::graph;
 pub use crate::settings::{MergeMode, PullMode};
 pub use actions::{Action, CommitOptions, Network};
 pub use identity::Identity;
+#[cfg(target_os = "macos")]
+pub use macos::is_executable;
 pub use operations::DiscardPlan;
 pub use patch::{Hunk, HunkOp, Patch, Source};
 pub use process::{Git, Result};
@@ -247,8 +251,13 @@ impl Git {
         if dir.is_empty() {
             return Err("请选择包含工作区的 Git 仓库".into());
         }
+        let dir = PathBuf::from(dir);
+        #[cfg(target_os = "macos")]
+        let dir = dir
+            .canonicalize()
+            .map_err(|e| format!("无法访问仓库目录。{e}"))?;
         let repo = Self {
-            root: PathBuf::from(dir),
+            root: dir,
             settings: self.settings.clone(),
             cancel: self.cancel.clone(),
         };

@@ -83,6 +83,9 @@ impl Session {
                 session.skipped += 1;
                 continue;
             }
+            // Session parsing runs on the restore worker, never on the UI thread.
+            #[cfg(target_os = "macos")]
+            let root = root.canonicalize().unwrap_or(root);
             let index = session
                 .roots
                 .iter()

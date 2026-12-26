@@ -55,9 +55,18 @@ pub fn show(ui: &mut Ui<'_>, s: &mut State) {
             .font_semibold();
         ui.text("使用系统 Git 读取和写入仓库。右键点击分支、提交或文件可查看相关操作。")
             .w_fill();
-        ui.text("Ctrl+O 打开仓库    Ctrl+W 关闭仓库    F5 刷新")
-            .muted();
-        ui.text("Ctrl+1 文件状态     Ctrl+2 提交历史").muted();
+        ui.text(format_args!(
+            "{} 打开仓库    {} 关闭仓库    {REFRESH_KEY} 刷新",
+            Shortcut::command('o'),
+            Shortcut::command('w')
+        ))
+        .muted();
+        ui.text(format_args!(
+            "{} 文件状态     {} 提交历史",
+            Shortcut::command('1'),
+            Shortcut::command('2')
+        ))
+        .muted();
         if ui.button("知道了").primary().clicked() {
             ui.close_dialog("about");
         }

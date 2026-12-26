@@ -1,7 +1,7 @@
 use std::{
     io::{Read, Write},
     path::PathBuf,
-    process::{Command, Stdio},
+    process::Stdio,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -9,6 +9,9 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+#[cfg(not(target_os = "macos"))]
+use std::process::Command;
 
 pub type Result<T> = std::result::Result<T, String>;
 pub const PATCH_LIMIT: usize = 2 * 1024 * 1024;
@@ -133,7 +136,10 @@ impl Git {
         if self.cancel.load(Ordering::Relaxed) {
             return Err("已取消操作".into());
         }
+        #[cfg(not(target_os = "macos"))]
         let mut cmd = Command::new(self.settings.git_program());
+        #[cfg(target_os = "macos")]
+        let mut cmd = self.command()?;
         if args.first() == Some(&"fetch") && args.contains(&"--no-write-fetch-head") {
             cmd.env("GCM_INTERACTIVE", "Never")
                 .env("GIT_ASKPASS", "")
@@ -184,9 +190,13 @@ impl Git {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x08000000);
         }
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("无法启动 Git，请检查 Git 是否已安装及仓库路径是否有效。{e}"))?;
+        let mut child = cmd.spawn().map_err(|e| {
+            #[cfg(target_os = "macos")]
+            if self.settings.git_path.is_empty() {
+                Self::reset_auto_git();
+            }
+            format!("无法启动 Git，请检查 Git 是否已安装及仓库路径是否有效。{e}")
+        })?;
         #[cfg(windows)]
         let group = process_group::attach(&child);
         let out = child.stdout.take().unwrap();
@@ -231,6 +241,8 @@ impl Git {
                             .creation_flags(0x08000000)
                             .output();
                     }
+                    #[cfg(target_os = "macos")]
+                    super::macos::stop(&child);
                     let _ = child.kill();
                     let _ = child.wait();
                     return Err(if cancelled {
@@ -248,6 +260,8 @@ impl Git {
             };
             Ok::<_, String>((status, sent))
         })?;
+        #[cfg(target_os = "macos")]
+        super::macos::finish_pipes(&stdout, &stderr)?;
         let out = stdout
             .join()
             .map_err(|_| "读取 Git 输出失败")?
