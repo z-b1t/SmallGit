@@ -1,7 +1,7 @@
 use std::{
     io::{Read, Write},
     path::PathBuf,
-    process::{ChildStdout, Command, ExitStatus, Stdio},
+    process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -176,6 +176,37 @@ impl Git {
         input: Option<Vec<u8>>,
         consume: impl FnOnce(ChildStdout) -> Result<T> + Send + 'static,
     ) -> Result<(ExitStatus, T, Vec<u8>)> {
+        let child = self.start(args, input.is_some())?;
+        let timeout = match args.first().copied() {
+            Some("--version") => 5,
+            Some("clone") => 900,
+            Some("fetch" | "pull" | "push") => 300,
+            _ => 120,
+        };
+        self.collect(child, args, input, consume, Duration::from_secs(timeout))
+    }
+
+    // Keep a single cat-file process for both the metadata and the contents.
+    // The same worker owns both pipes, so cancellation also covers a blocked write.
+    pub(super) fn interact<T: Send + 'static>(
+        &self,
+        args: &[&str],
+        consume: impl FnOnce(ChildStdin, ChildStdout) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let mut child = self.start(args, true)?;
+        let input = child.stdin.take().unwrap();
+        let (status, out, err) = self.collect(
+            child,
+            args,
+            None,
+            move |pipe| consume(input, pipe),
+            Duration::from_secs(120),
+        )?;
+        check_exit(args, status, &[], &err, false)?;
+        Ok(out)
+    }
+
+    fn start(&self, args: &[&str], piped: bool) -> Result<Child> {
         if self.cancel.load(Ordering::Relaxed) {
             return Err("已取消操作".into());
         }
@@ -208,11 +239,7 @@ impl Git {
             .env("GIT_OPTIONAL_LOCKS", "0")
             .env("GIT_MERGE_AUTOEDIT", "no")
             .env("LC_ALL", "C")
-            .stdin(if input.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
+            .stdin(if piped { Stdio::piped() } else { Stdio::null() })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         for key in [
@@ -230,19 +257,8 @@ impl Git {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x08000000);
         }
-        let child = cmd
-            .spawn()
-            .map_err(|e| format!("无法启动 Git，请检查 Git 是否已安装及仓库路径是否有效。{e}"))?;
-        let timeout = if args.first() == Some(&"--version") {
-            5
-        } else if args.first() == Some(&"clone") {
-            900
-        } else if matches!(args.first(), Some(&"fetch" | &"pull" | &"push")) {
-            300
-        } else {
-            120
-        };
-        self.collect(child, args, input, consume, Duration::from_secs(timeout))
+        cmd.spawn()
+            .map_err(|e| format!("无法启动 Git，请检查 Git 是否已安装及仓库路径是否有效。{e}"))
     }
 
     fn collect<T: Send + 'static>(

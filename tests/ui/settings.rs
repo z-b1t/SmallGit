@@ -332,3 +332,45 @@ fn compare_rejects_oversized_versions_before_writing_snapshots() {
     check(&g.status().unwrap().work[0]);
     assert_eq!(fs::read(g.root.join(name)).unwrap(), b"small");
 }
+
+#[test]
+fn comparison_streams_exact_binary_bodies_and_empty_sides() {
+    let (_tmp, g) = fixture();
+    let name = "文件 [x].bin";
+    let path = g.root.join(name);
+    let base = [0, 1, 10, 13, 0, 255];
+    fs::write(&path, base).unwrap();
+    g.read(&["add", "--", name]).unwrap();
+    let check = |src: &Source, f: &File, left: &[u8], right: &[u8]| {
+        let temp = tempfile::tempdir().unwrap();
+        let [a, b] = external::pair(&g, src, f, &temp).unwrap();
+        assert_eq!(fs::read(&a).unwrap(), left);
+        assert_eq!(fs::read(&b).unwrap(), right);
+    };
+    check(&Source::Index, &g.status().unwrap().staged[0], &[], &base);
+    g.read(&["commit", "-qm", "binary"]).unwrap();
+    let staged = [0, 255, 10, 10, 0, 13, 10];
+    fs::write(&path, staged).unwrap();
+    g.read(&["add", "--", name]).unwrap();
+    check(
+        &Source::Index,
+        &g.status().unwrap().staged[0],
+        &base,
+        &staged,
+    );
+    let work = [b'a', 0, b'\n', 255].repeat(350_000);
+    fs::write(&path, &work).unwrap();
+    check(&Source::Work, &g.status().unwrap().work[0], &staged, &work);
+    fs::remove_file(&path).unwrap();
+    check(&Source::Work, &g.status().unwrap().work[0], &staged, &[]);
+    fs::File::create(&path)
+        .unwrap()
+        .set_len(git::EXTERNAL_BYTES + 1)
+        .unwrap();
+    g.read(&["add", "--", name]).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let err =
+        external::pair(&g, &Source::Index, &g.status().unwrap().staged[0], &temp).unwrap_err();
+    assert!(err.contains("48 MiB"));
+    assert_eq!(temp.path().read_dir().unwrap().count(), 0);
+}

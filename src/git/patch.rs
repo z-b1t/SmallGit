@@ -212,12 +212,7 @@ impl Git {
         }
         // The old side may be huge even when the current file is tiny
         // or gone. Limit the objects before Git expands either side.
-        let versions = self.blobs(src.objects(file))?;
-        if versions
-            .iter()
-            .flatten()
-            .any(|b| b.size > super::blob::PREVIEW_BYTES)
-        {
+        if self.preview_too_large(src, file)? {
             return Ok(Patch::note("Git 文件版本超过 8 MiB，已跳过预览。"));
         }
         let context = format!("--unified={}", self.settings.context);

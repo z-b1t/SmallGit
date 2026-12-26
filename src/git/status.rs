@@ -1,4 +1,4 @@
-use super::{Git, Result};
+use super::{Git, Result, blob::preview::Hints};
 use std::{
     io::{BufRead, BufReader, Read},
     sync::Arc,
@@ -108,7 +108,12 @@ pub(super) fn record(reader: &mut impl BufRead, buf: &mut Vec<u8>) -> Result<boo
     Ok(true)
 }
 
-fn parse(mut reader: impl BufRead, budget: usize, summary_only: bool) -> Result<Status> {
+fn parse(
+    mut reader: impl BufRead,
+    budget: usize,
+    summary_only: bool,
+    hints: &mut Hints,
+) -> Result<Status> {
     let mut s = Status::default();
     let mut buf = Vec::new();
     let mut old_path = Vec::new();
@@ -194,6 +199,18 @@ fn parse(mut reader: impl BufRead, budget: usize, summary_only: bool) -> Result<
             if bytes > budget {
                 return Err(super::PRELOAD_FULL.into());
             }
+            // In ordinary porcelain-v2 records hH and hI are full object IDs.
+            if budget == usize::MAX && !hints.full() {
+                if matches!(fields[4], "100644" | "100755") {
+                    hints.index(
+                        if y == b'R' { old.unwrap_or(path) } else { path },
+                        fields[7],
+                    );
+                }
+                if x != b'.' && matches!(fields[3], "100644" | "100755") {
+                    hints.commit(&s.head.oid, old.unwrap_or(path), fields[6]);
+                }
+            }
             if x != b'.' {
                 s.staged.push(File {
                     code: x as char,
@@ -246,7 +263,12 @@ impl Git {
     }
 
     fn scan_status(&self, budget: usize, summary_only: bool) -> Result<Status> {
-        self.stream(
+        let mut hints = if !summary_only && budget == usize::MAX {
+            Hints::status(self)
+        } else {
+            Hints::default()
+        };
+        let (status, hints) = self.stream(
             &[
                 "status",
                 "--porcelain=v2",
@@ -256,13 +278,17 @@ impl Git {
                 "-z",
             ],
             move |pipe| {
-                parse(
+                let status = parse(
                     BufReader::with_capacity(64 * 1024, pipe),
                     budget,
                     summary_only,
-                )
+                    &mut hints,
+                )?;
+                Ok((status, hints))
             },
-        )
+        )?;
+        hints.install(self);
+        Ok(status)
     }
 
     pub(super) fn read_markers(&self, head: &mut Head) -> Result<()> {
@@ -286,25 +312,50 @@ impl Git {
         Ok(())
     }
     pub fn files(&self, oid: &str, parent: Option<&str>) -> Result<Vec<File>> {
+        // Full IDs cost about 96 extra bytes per changed path. Use the index
+        // length as a cheap estimate of repository scale, never as a limit
+        // on how many changes can be returned.
+        let with_ids = self.settings.git_path.is_empty()
+            && oid.len() == 40
+            && self
+                .root
+                .join(".git/index")
+                .metadata()
+                .is_ok_and(|m| m.len() <= 2 * 1024 * 1024);
         let mut args = vec![
             "diff-tree",
             "--no-commit-id",
             "--root",
             "-r",
-            "--name-status",
             "-z",
             "-M",
             "--no-ext-diff",
             "--no-textconv",
         ];
+        if with_ids {
+            args.extend(["--raw", "--no-abbrev"]);
+        } else {
+            args.push("--name-status");
+        }
         args.extend(parent);
         args.extend([oid, "--"]);
-        self.stream(&args, |pipe| {
+        let commit = oid.to_owned();
+        let base = parent.map(str::to_owned);
+        let (files, hints) = self.stream(&args, move |pipe| {
+            let mut hints = Hints::default();
             let mut reader = BufReader::with_capacity(64 * 1024, pipe);
             let mut buf = Vec::new();
             let mut files = Vec::new();
-            while record(&mut reader, &mut buf)? {
-                let code = char::from(*buf.first().ok_or(BAD)?);
+            let mut header = Vec::new();
+            while record(&mut reader, &mut header)? {
+                let (meta, status) = if with_ids {
+                    let raw = std::str::from_utf8(&header).map_err(|_| BAD)?;
+                    let (meta, status) = raw.rsplit_once(' ').ok_or(BAD)?;
+                    (Some(meta), status.as_bytes())
+                } else {
+                    (None, header.as_slice())
+                };
+                let code = char::from(*status.first().ok_or(BAD)?);
                 let mut path = || {
                     if !record(&mut reader, &mut buf)? {
                         return Err(BAD.to_owned());
@@ -312,14 +363,25 @@ impl Git {
                     Ok(std::str::from_utf8(&buf).map_err(|_| ENCODING)?.to_owned())
                 };
                 let old = matches!(code, 'R' | 'C').then(&mut path).transpose()?;
-                files.push(File {
-                    code,
-                    path: path()?,
-                    old,
-                });
+                let path = path()?;
+                if let Some(meta) = meta
+                    && !hints.full()
+                {
+                    // --raw -z leaves both paths unquoted, including renames.
+                    let mut fields = meta.split(' ');
+                    let before = fields.nth(2).ok_or(BAD)?;
+                    let after = fields.next().ok_or(BAD)?;
+                    if let Some(parent) = &base {
+                        hints.commit(parent, old.as_deref().unwrap_or(&path), before);
+                    }
+                    hints.commit(&commit, &path, after);
+                }
+                files.push(File { code, path, old });
             }
-            Ok(files)
-        })
+            Ok((files, hints))
+        })?;
+        hints.install(self);
+        Ok(files)
     }
 }
 
@@ -333,8 +395,8 @@ mod tests {
             b"2 R. N... 100644 100644 100644 a b R100 new\0",
             b"? \xff\0",
         ] {
-            assert!(parse(data, usize::MAX, false).is_err());
+            assert!(parse(data, usize::MAX, false, &mut Hints::default()).is_err());
         }
-        assert!(parse(b"? a\0? b\0".as_slice(), 180, false).is_err());
+        assert!(parse(b"? a\0? b\0".as_slice(), 180, false, &mut Hints::default()).is_err());
     }
 }

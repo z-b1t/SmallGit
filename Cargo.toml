@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 cpui = "=0.4.3"
+miniz_oxide = "0.9"
 serde = { version = "1", features = ["derive"] }
 toml = "1"
 tempfile = "3"

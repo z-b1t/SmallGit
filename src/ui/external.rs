@@ -177,18 +177,7 @@ fn work_file(git: &Git, path: &str) -> git::Result<PathBuf> {
 
 fn snapshot(temp: &TempDir, label: &str, name: &str) -> git::Result<PathBuf> {
     let name = Path::new(name).file_name().ok_or("无效文件名")?;
-    let dir = temp.path().join(label);
-    fs::create_dir(&dir).map_err(|e| e.to_string())?;
-    Ok(dir.join(name))
-}
-
-fn export(git: &Git, path: &Path, blob: Option<git::Blob>) -> git::Result<()> {
-    match blob {
-        Some(blob) => git.export_blob(blob, path),
-        None => fs::File::create_new(path)
-            .map(|_| ())
-            .map_err(|e| e.to_string()),
-    }
+    Ok(temp.path().join(label).join(name))
 }
 
 pub(super) fn pair(
@@ -197,35 +186,19 @@ pub(super) fn pair(
     file: &File,
     temp: &TempDir,
 ) -> git::Result<[PathBuf; 2]> {
-    use std::io::Read;
-    const LARGE: &str = "文件超过 48 MiB，已跳过外部比较。";
     let work = if matches!(src, Source::Work) && file.code != 'D' {
-        let f = fs::File::open(work_file(git, &file.path)?).map_err(|e| e.to_string())?;
-        if f.metadata().map_err(|e| e.to_string())?.len() > git::EXTERNAL_BYTES {
-            return Err(LARGE.into());
-        }
-        Some(f)
+        Some(fs::File::open(work_file(git, &file.path)?).map_err(|e| e.to_string())?)
     } else {
         None
     };
-    let blobs = git.blobs(src.objects(file))?;
-    if blobs.iter().flatten().any(|b| b.size > git::EXTERNAL_BYTES) {
-        return Err(LARGE.into());
-    }
-    let [before, after] = blobs;
+    let [before, after] = src.objects(file);
     let left = snapshot(temp, "before", file.old.as_ref().unwrap_or(&file.path))?;
     let right = snapshot(temp, "after", &file.path)?;
-    export(git, &left, before)?;
-    if let Some(f) = work {
-        let mut out = fs::File::create_new(&right).map_err(|e| e.to_string())?;
-        let n = std::io::copy(&mut f.take(git::EXTERNAL_BYTES + 1), &mut out)
-            .map_err(|e| e.to_string())?;
-        if n > git::EXTERNAL_BYTES {
-            return Err(LARGE.into());
-        }
-    } else {
-        export(git, &right, after)?;
+    let mut exports = vec![(before, left.clone())];
+    if work.is_none() {
+        exports.push((after, right.clone()));
     }
+    git.export_snapshots(exports, work.map(|f| (f, right.clone())))?;
     Ok([left, right])
 }
 
@@ -237,6 +210,7 @@ pub(super) fn conflict(git: &Git, file: &File, temp: &TempDir) -> git::Result<Co
     let mut cmd = Command::new(&git.settings.conflict_path);
     let args = &git.settings.conflict_args;
     let mut files = vec![("{merged}", merged)];
+    let mut exports = Vec::new();
     let entries = git.text(&["ls-files", "--unmerged", "-z", "--", &file.path])?;
     for (index, token) in ["{base}", "{local}", "{remote}"].into_iter().enumerate() {
         if args.contains(token) {
@@ -246,12 +220,12 @@ pub(super) fn conflict(git: &Git, file: &File, temp: &TempDir) -> git::Result<Co
                 .filter_map(|s| s.split_once('\t'))
                 .find(|(meta, _)| meta.split_whitespace().nth(2) == Some(stage.as_str()));
             let name = entry.map(|_| format!(":{stage}:{}", file.path));
-            let [blob] = git.blobs([name])?;
             let copy = snapshot(temp, &stage, &file.path)?;
-            export(git, &copy, blob)?;
+            exports.push((name, copy.clone()));
             files.push((token, copy));
         }
     }
+    git.export_snapshots(exports, None)?;
     for arg in args.lines().map(str::trim).filter(|a| !a.is_empty()) {
         // Expand the original argument only, never placeholders inside a file name.
         let mut rest = arg;

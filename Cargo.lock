@@ -986,6 +986,7 @@ name = "gittools"
 version = "0.5.1"
 dependencies = [
  "cpui",
+ "miniz_oxide 0.9.1",
  "png",
  "serde",
  "tempfile",

@@ -1,6 +1,6 @@
 mod actions;
 mod blob;
-pub use blob::{Blob, EXTERNAL_BYTES};
+pub use blob::EXTERNAL_BYTES;
 mod identity;
 mod operations;
 mod patch;
@@ -214,11 +214,16 @@ impl Git {
         let raw = self.text(&[
             "for-each-ref","--sort=refname",
             "--format=%(refname)%00%(objectname)%00%(objecttype)%00%(*objectname)%00%(*objecttype)%00%(symref)%00%(upstream)%00%(upstream:remotename)%00%(upstream:remoteref)",
-            "refs/heads","refs/tags","refs/remotes"
+            "refs/heads","refs/tags","refs/remotes","refs/stash"
         ])?;
+        let mut has_stash = false;
         for line in raw.lines() {
             let p: Vec<_> = line.split('\0').collect();
             if p.len() != 9 || !p[5].is_empty() {
+                continue;
+            }
+            if p[0] == "refs/stash" {
+                has_stash = true;
                 continue;
             }
             let oid = if p[2] == "commit" {
@@ -245,6 +250,9 @@ impl Git {
                     });
                 }
             }
+        }
+        if !has_stash {
+            return Ok(refs);
         }
         let data = self.read(&["stash", "list", "--format=%H%x00%gd%x00%gs"])?;
         for line in String::from_utf8_lossy(&data).lines() {
@@ -273,34 +281,48 @@ impl Git {
         select: impl FnOnce(&std::path::Path) -> Scope,
         budget: usize,
     ) -> Result<Repo> {
-        let dir = self.text(&["rev-parse", "--show-toplevel"])?;
-        if dir.is_empty() {
-            return Err("请选择包含工作区的 Git 仓库".into());
-        }
-        let repo = Self {
-            root: PathBuf::from(dir),
-            settings: self.settings.clone(),
-            cancel: self.cancel.clone(),
+        // Resolve the top-level path alongside independent repository reads.
+        // Only an ordinary worktree root can use the fast path. Subdirectories
+        // and linked worktrees still resolve paths and markers through Git.
+        let root = || -> Result<Self> {
+            let dir = self.text(&["rev-parse", "--show-toplevel"])?;
+            if dir.is_empty() {
+                return Err("请选择包含工作区的 Git 仓库".into());
+            }
+            Ok(Self {
+                root: PathBuf::from(dir),
+                ..self.clone()
+            })
         };
+        let resolved = (!self.root.join(".git").is_dir()).then(root).transpose()?;
+        let git = resolved.as_ref().unwrap_or(self);
+        let (repo, (status, recent_messages), refs, remotes, author) =
+            std::thread::scope(|threads| {
+                let metadata = threads.spawn(|| git.metadata(budget));
+                let refs = threads.spawn(|| -> Result<_> {
+                    let refs = git.refs()?;
+                    let remotes = git.text(&["remote"])?;
+                    Ok((refs, remotes.lines().map(str::to_owned).collect()))
+                });
+                let repo = match &resolved {
+                    Some(r) => r.clone(),
+                    None => root()?,
+                };
+                let author = repo
+                    .text(&["var", "GIT_AUTHOR_IDENT"])
+                    .ok()
+                    .and_then(|line| line.rsplit_once("> ").map(|(name, _)| format!("{name}>")))
+                    .unwrap_or_else(|| "未设置 Git 用户名或邮箱".into());
+                let (refs, remotes) = refs.join().map_err(|_| "读取引用失败")??;
+                Ok::<_, String>((
+                    repo,
+                    metadata.join().map_err(|_| "读取仓库信息失败")??,
+                    refs,
+                    remotes,
+                    author,
+                ))
+            })?;
         let mut scope = select(&repo.root);
-        // Independent reads run in three bounded lanes. Only the message log
-        // depends on status, and the history scope depends on the refs.
-        let ((status, recent_messages), refs, remotes, author) = std::thread::scope(|threads| {
-            let metadata = threads.spawn(|| repo.metadata(budget));
-            let refs = threads.spawn(|| repo.refs());
-            let remotes = repo.text(&["remote"])?;
-            let author = repo
-                .text(&["var", "GIT_AUTHOR_IDENT"])
-                .ok()
-                .and_then(|line| line.rsplit_once("> ").map(|(name, _)| format!("{name}>")))
-                .unwrap_or_else(|| "未设置 Git 用户名或邮箱".into());
-            Ok::<_, String>((
-                metadata.join().map_err(|_| "读取仓库信息失败")??,
-                refs.join().map_err(|_| "读取引用失败")??,
-                remotes.lines().map(str::to_owned).collect(),
-                author,
-            ))
-        })?;
         if scope
             .reference
             .as_ref()
@@ -321,12 +343,20 @@ impl Git {
             more: false,
             layout: graph::Layout::default(),
         };
-        data.comparison = data
-            .push_target()
-            .and_then(|(r, b)| repo.comparison_url(r, b));
-        let page = repo
-            .history(&data.scope, data.current(), &data.refs, None)?
-            .ok_or("读取历史失败")?;
+        let (page, comparison) = std::thread::scope(|threads| {
+            let url = data
+                .push_target()
+                .map(|(remote, branch)| threads.spawn(|| repo.comparison_url(remote, branch)));
+            if budget == usize::MAX
+                && (!data.status.work.is_empty() || !data.status.staged.is_empty())
+            {
+                threads.spawn(|| repo.warm_previews(&data.status));
+            }
+            let page = repo.history(&data.scope, data.current(), &data.refs, None)?;
+            let comparison = url.and_then(|task| task.join().ok().flatten());
+            Ok::<_, String>((page.ok_or("读取历史失败")?, comparison))
+        })?;
+        data.comparison = comparison;
         data.apply_page(page);
         Ok(data)
     }
