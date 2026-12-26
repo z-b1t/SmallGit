@@ -26,7 +26,12 @@ def assemble(app, target, metadata):
     shutil.copyfile(binary_source, binary)
     binary.chmod(0o755)
     (contents / "Info.plist").write_bytes(plistlib.dumps(plistlib.loads(plist.encode())))
-    shutil.copyfile("README.md", resources / "README.md")
+    # Preserve relative links in the bundled README and user guide.
+    for path in ("README.md", "LICENSE", "assets/gittools.png", "docs/usage.md"):
+        destination = resources / path
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, destination)
+    shutil.copytree("docs/screenshots", resources / "docs/screenshots")
     # Some published crates omit the workspace-level license files.
     for license_file in Path(__file__).with_name("licenses").iterdir():
         if license_file.is_file():

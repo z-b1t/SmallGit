@@ -40,6 +40,9 @@ ditto -x -k "$zip" "$stage/check"
 restored="$stage/check/GitTools.app"
 test -x "$restored/Contents/MacOS/GitTools"
 test -s "$restored/Contents/Resources/GitTools.icns"
+for file in LICENSE README.md assets/gittools.png docs/usage.md docs/screenshots/*.png; do
+  cmp "$file" "$restored/Contents/Resources/$file"
+done
 test -s "$restored/Contents/Resources/licenses/dependencies.txt"
 codesign --verify --strict --verbose=2 "$restored"
 mv -f "$zip" dist/GitTools-macOS-arm64.zip
