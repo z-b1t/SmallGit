@@ -3,12 +3,6 @@ name: GitTools Release
 on:
   push:
     tags: ['v*']
-    branches: [macos-arm64]
-    paths: ['.github/workflows/release.yml']
-
-# Retry the existing v0.5.1 tag once with the corrected runner paths.
-env:
-  RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || 'v0.5.1' }}
 
 permissions:
   contents: read
@@ -19,33 +13,18 @@ concurrency:
 
 jobs:
   version:
-    if: github.ref_type == 'tag' || github.event.before == 'd1bc7b249e052c5d340302d138b1abbe4c47759c'
     runs-on: ubuntu-latest
-    outputs:
-      mac_run: ${{ steps.check.outputs.mac_run }}
-      mac_sha256: ${{ steps.check.outputs.mac_sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: refs/tags/${{ env.RELEASE_TAG }}
-          fetch-depth: 0
           persist-credentials: false
-      - id: check
-        name: Check the release tag against Cargo.toml
+      - name: Check the release tag against Cargo.toml
         shell: bash
         run: |
           version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')"
-          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ || "$RELEASE_TAG" != "v$version" ]]; then
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ || "$GITHUB_REF_NAME" != "v$version" ]]; then
             echo "::error::Expected a stable version tag matching Cargo.toml (v$version)"
             exit 1
-          fi
-
-          # The first Mac ZIP was built before the release workflow was added.
-          # Reuse only that run, with unchanged application and packaging sources.
-          if [[ "$RELEASE_TAG" == v0.5.1 ]]; then
-            git diff --exit-code f13f882f4aff72477840d5d35791f38ab4bd5355 HEAD -- . ':!README.md' ':!.github/workflows/*'
-            echo 'mac_run=51960858016' >> "$GITHUB_OUTPUT"
-            echo 'mac_sha256=dd8bdf1619685183e96de9a3fbe0ce7c8751e6e8427c6d4b75afc4bfd1fd6d34' >> "$GITHUB_OUTPUT"
           fi
 
   windows:
@@ -55,7 +34,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: refs/tags/${{ env.RELEASE_TAG }}
           persist-credentials: false
       - name: Set up Rust for Windows x64
         run: |
@@ -81,19 +59,13 @@ jobs:
 
   macos:
     needs: version
-    if: needs.version.outputs.mac_run == ''
     uses: ./.github/workflows/macos-arm64.yml
 
   publish:
-    needs: [version, windows, macos]
-    if: >-
-      !cancelled() && needs.version.result == 'success' && needs.windows.result == 'success' &&
-      (needs.macos.result == 'success' ||
-       (needs.macos.result == 'skipped' && needs.version.outputs.mac_run != ''))
+    needs: [windows, macos]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      actions: read
       contents: write
     steps:
       - name: Download Windows ZIP
@@ -105,17 +77,10 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: GitTools-macOS-arm64.zip
-          github-token: ${{ github.token }}
-          run-id: ${{ needs.version.outputs.mac_run || github.run_id }}
           skip-decompress: true
       - name: Verify both ZIP files and generate checksums
-        env:
-          MAC_SHA256: ${{ needs.version.outputs.mac_sha256 }}
         shell: bash
         run: |
-          if [[ -n "$MAC_SHA256" ]]; then
-            echo "$MAC_SHA256  GitTools-macOS-arm64.zip" | sha256sum --check -
-          fi
           unzip -tq GitTools-Windows-x64.zip
           unzip -tq GitTools-macOS-arm64.zip
           python3 - <<'PY'
@@ -147,6 +112,6 @@ jobs:
 
           两个安装包的 SHA-256 校验值见 `SHA256SUMS.txt`。
           NOTES
-          gh release create "$RELEASE_TAG" --verify-tag --title "GitTools $RELEASE_TAG" \
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "GitTools $GITHUB_REF_NAME" \
             --notes-file notes.md GitTools-Windows-x64.zip GitTools-macOS-arm64.zip SHA256SUMS.txt
-          gh release view "$RELEASE_TAG" --json url,assets --jq '.url, (.assets[] | .name + " " + .digest)'
+          gh release view "$GITHUB_REF_NAME" --json url,assets --jq '.url, (.assets[] | .name + " " + .digest)'
