@@ -17,6 +17,7 @@ const LIMIT: usize = 48 * 1024 * 1024;
 #[derive(Clone, Default)]
 pub struct Git {
     pub root: PathBuf,
+    pub settings: Arc<crate::settings::Settings>,
     pub cancel: Arc<AtomicBool>,
 }
 
@@ -103,9 +104,13 @@ fn message(text: &[u8]) -> String {
 
 impl Git {
     pub fn new(root: PathBuf) -> Self {
+        Self::configured(root, Arc::default())
+    }
+    pub fn configured(root: PathBuf, settings: Arc<crate::settings::Settings>) -> Self {
         Self {
             root,
-            ..Self::default()
+            settings,
+            cancel: Arc::default(),
         }
     }
     pub fn read(&self, args: &[&str]) -> Result<Vec<u8>> {
@@ -123,12 +128,17 @@ impl Git {
         args: &[&str],
         input: Option<&[u8]>,
         limit: usize,
-        no_index: bool,
+        allow_exit_one: bool,
     ) -> Result<Vec<u8>> {
         if self.cancel.load(Ordering::Relaxed) {
             return Err("已取消操作".into());
         }
-        let mut cmd = Command::new("git");
+        let mut cmd = Command::new(self.settings.git_program());
+        if args.first() == Some(&"fetch") && args.contains(&"--no-write-fetch-head") {
+            cmd.env("GCM_INTERACTIVE", "Never")
+                .env("GIT_ASKPASS", "")
+                .env("SSH_ASKPASS", "");
+        }
         if args.first() == Some(&"clone") {
             cmd.env("GIT_ALLOW_PROTOCOL", "https:ssh:file");
         }
@@ -187,7 +197,9 @@ impl Git {
         let stdout = thread::spawn(move || read_pipe(out, limit, !preview));
         let stderr = thread::spawn(move || read_pipe(err, 64 * 1024, true));
         let start = Instant::now();
-        let timeout = if args.first() == Some(&"clone") {
+        let timeout = if args.first() == Some(&"--version") {
+            5
+        } else if args.first() == Some(&"clone") {
             900
         } else if matches!(args.first(), Some(&"fetch" | &"pull" | &"push")) {
             300
@@ -247,7 +259,7 @@ impl Git {
         if preview && out.len() > limit {
             return Ok(out);
         }
-        if !(status.success() || no_index && status.code() == Some(1)) {
+        if !(status.success() || allow_exit_one && status.code() == Some(1)) {
             let detail = message(if err.is_empty() { &out } else { &err });
             return Err(format!(
                 "git {} 执行失败。{}",

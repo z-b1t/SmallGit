@@ -4,6 +4,7 @@ mod library_panel;
 mod progress;
 mod repositories;
 mod session;
+mod settings;
 mod workspace;
 
 use super::*;

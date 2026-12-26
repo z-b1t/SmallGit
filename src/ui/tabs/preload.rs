@@ -4,7 +4,6 @@ use std::{collections::VecDeque, path::Path, time::Duration};
 
 // Never evict a previously visited tab just to display an unvisited one.
 // Small sessions can warm every tab, with a separate budget for first visits.
-const PRELOAD_BUDGET: usize = 32 * 1024 * 1024;
 const START_DELAY: Duration = Duration::from_millis(32);
 
 #[derive(Default)]
@@ -56,7 +55,11 @@ impl Tabs {
     }
 
     pub fn preload(&mut self, ui: &mut Ui<'_>, current: &State) {
-        if !self.preload.scheduled || current.busy() || !current.ready() {
+        if !current.settings.preload
+            || !self.preload.scheduled
+            || current.busy()
+            || !current.ready()
+        {
             return;
         }
         // Let the first complete workspace frame reach the window before even
@@ -90,7 +93,7 @@ impl Tabs {
                 && let Ok(TabData::Prepared(prepared)) = result.data
                 && self.other.iter().map(|s| s.preload_bytes).sum::<usize>()
                     + prepared.preload_bytes
-                    <= PRELOAD_BUDGET
+                    <= current.settings.preload_mib * 1024 * 1024
                 && let Some(tab) = self
                     .other
                     .iter_mut()
@@ -110,11 +113,12 @@ impl Tabs {
                 self.preload.running = Some(TabTask::start(
                     TabLoad {
                         root,
-                        scope: Scope::default(),
+                        scope: current.settings.scope(),
                         preview: None,
                         preload: true,
                     },
                     ui,
+                    current.settings.clone(),
                 ));
                 return;
             }

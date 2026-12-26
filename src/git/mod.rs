@@ -1,11 +1,14 @@
 mod actions;
+mod identity;
 mod operations;
 mod patch;
 mod process;
 mod status;
 
 use crate::graph;
+pub use crate::settings::{MergeMode, PullMode};
 pub use actions::{Action, CommitOptions, Network};
+pub use identity::Identity;
 pub use operations::DiscardPlan;
 pub use patch::{Hunk, HunkOp, Patch, Source};
 pub use process::{Git, Result};
@@ -246,6 +249,7 @@ impl Git {
         }
         let repo = Self {
             root: PathBuf::from(dir),
+            settings: self.settings.clone(),
             cancel: self.cancel.clone(),
         };
         let mut scope = select(&repo.root);

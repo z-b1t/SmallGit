@@ -4,7 +4,7 @@ use super::*;
 pub struct Forms {
     pub branch_base: Option<String>,
     pub merge: String,
-    pub ff_only: bool,
+    pub merge_mode: git::MergeMode,
     pub stash_oid: String,
     pub discard: Option<git::DiscardPlan>,
     pub stash_message: String,
@@ -158,13 +158,17 @@ pub fn show(ui: &mut Ui<'_>, s: &mut State) {
                     .muted();
                 } else {
                     branch_line(ui, s.repo.current(), format_args!("{dst}   →   "), "");
-                    if !s.repo.status.work.is_empty() || !s.repo.status.staged.is_empty() {
-                        ui.text("请先处理本地更改，再执行仅快进拉取。")
+                    if !s.repo.status.clean() {
+                        ui.text("请先处理本地更改或完成合并，再执行拉取。")
                             .text_color(RED)
                             .w_fill();
                         blocked = true;
                     } else {
-                        ui.text("仅允许快进拉取，分支已分叉时停止。")
+                        ui.text(match s.settings.pull {
+                            git::PullMode::FastForwardOnly => "仅允许快进拉取，分支已分叉时停止。",
+                            git::PullMode::Merge => "合并拉取。分叉时创建合并提交，可能产生冲突。",
+                            git::PullMode::Rebase => "变基拉取。将重新应用本地提交，可能改变提交 ID。冲突后请在终端继续或中止变基。",
+                        })
                             .w_fill()
                             .muted();
                     }
@@ -318,15 +322,18 @@ fn operations(ui: &mut Ui<'_>, s: &mut State) {
             )
             .text_color(BLUE);
         }
-        ui.checkbox(&mut s.forms.ff_only, "仅允许快进合并");
+        ui.select(&mut s.forms.merge_mode, &preferences::MERGE)
+            .w_fill();
         let blocker = status.merge_blocker();
         if let Some(reason) = blocker {
             ui.text(reason).w_fill().text_color(RED);
         } else {
-            ui.text(if s.forms.ff_only {
-                "如需创建合并提交，操作将停止。"
-            } else {
-                "优先快进。分支已分叉时，Git 将尝试创建合并提交。"
+            ui.text(match s.forms.merge_mode {
+                git::MergeMode::FastForwardOnly => "如需创建合并提交，操作将停止。",
+                git::MergeMode::PreferFastForward => {
+                    "优先快进。分支已分叉时，Git 将尝试创建合并提交。"
+                }
+                git::MergeMode::NoFastForward => "即使可以快进，也为合并创建一个提交。",
             })
             .muted()
             .w_fill();
@@ -340,7 +347,7 @@ fn operations(ui: &mut Ui<'_>, s: &mut State) {
         {
             s.request(Job::Write(Action::Merge {
                 source: r.clone(),
-                ff_only: s.forms.ff_only,
+                mode: s.forms.merge_mode,
             }));
         }
     });

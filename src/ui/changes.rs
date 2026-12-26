@@ -243,6 +243,7 @@ fn section(ui: &mut Ui<'_>, s: &mut State, source: Source) {
     let mut clicked = None;
     let mut stage = None;
     let mut discard = None;
+    let mut external = None;
     ui.list(rows)
         .row_height(if editable { 24 } else { 26 })
         .fill()
@@ -324,6 +325,18 @@ fn section(ui: &mut Ui<'_>, s: &mut State, source: Source) {
                             }
                         }
                         ui.menu_separator();
+                        if editable && f.code != 'D' && ui.menu_item("用外部编辑器打开").clicked()
+                        {
+                            external = Some(external::Open::Editor(Some(f.path.clone())));
+                        }
+                        if f.code == 'U' {
+                            if ui.menu_item("用冲突工具解决…").clicked() {
+                                external = Some(external::Open::Conflict(f.clone()));
+                            }
+                        } else if ui.menu_item("用外部工具比较").clicked() {
+                            external = Some(external::Open::Compare(source.clone(), f.clone()));
+                        }
+                        ui.menu_separator();
                         if ui.menu_item("复制相对路径").icon(I::Copy).clicked() {
                             ui.copy_text(&f.path);
                         }
@@ -336,7 +349,9 @@ fn section(ui: &mut Ui<'_>, s: &mut State, source: Source) {
                     }
                 });
         });
-    if let Some(i) = discard {
+    if let Some(tool) = external {
+        external::open(ui, s, tool);
+    } else if let Some(i) = discard {
         s.request(Job::Inspect(s.list(&source)[i].clone()));
     } else if let Some(i) = stage {
         let f = s.list(&source)[i].clone();
@@ -467,6 +482,19 @@ fn diff(ui: &mut Ui<'_>, s: &mut State) {
         return;
     };
     let patch = &s.patch;
+    if s.settings.ignore_space {
+        ui.row().w_fill().h(22).px(8).bg(HOVER).children(|ui| {
+            ui.text(if editable {
+                "已忽略空白变化，整文件操作仍包含全部改动。关闭此设置后可操作区块。"
+            } else {
+                "已忽略空白变化"
+            })
+            .text_size(12)
+            .text_color(BLUE)
+            .w_fill()
+            .truncate();
+        });
+    }
     ui.row()
         .w_fill()
         .h(if editable { 28 } else { 30 })
@@ -640,7 +668,7 @@ fn diff(ui: &mut Ui<'_>, s: &mut State) {
                             .mono()
                             .text_size(if editable { 12 } else { 13 })
                             .children(|ui| {
-                                if !editable || !hide_numbers {
+                                if !hide_numbers {
                                     ui.row()
                                         .w(if editable { 72 } else { 104 })
                                         .h_fill()

@@ -1,4 +1,4 @@
-use super::{File, Git, Reference, Repo, Result, Scope, Status};
+use super::{File, Git, Reference, Repo, Result, Status};
 use std::{fs, path::Path};
 
 /// A confirmation is valid only for this exact index entry and worktree version.
@@ -17,13 +17,16 @@ impl File {
 
 impl Status {
     pub fn clean(&self) -> bool {
-        self.work.is_empty() && self.staged.is_empty() && self.head.merge.is_none()
+        self.work.is_empty()
+            && self.staged.is_empty()
+            && self.head.merge.is_none()
+            && !self.head.rebasing
     }
     pub fn stash_blocker(&self, untracked: bool) -> Option<&'static str> {
         if self.head.oid.is_empty() {
             Some("首次提交后才能贮藏。")
-        } else if self.head.merge.is_some() || self.conflicts != 0 {
-            Some("请先完成合并或解决冲突。")
+        } else if self.head.merge.is_some() || self.head.rebasing || self.conflicts != 0 {
+            Some("请先完成合并、变基或解决冲突。")
         } else if self.clean() {
             Some("工作区干净，没有可贮藏的更改。")
         } else if !untracked && self.staged.is_empty() && self.work.iter().all(|f| f.code == '?') {
@@ -34,11 +37,14 @@ impl Status {
     }
     pub fn can_apply_stash(&self) -> bool {
         self.head.merge.is_none()
+            && !self.head.rebasing
             && self.staged.is_empty()
             && self.work.iter().all(|f| f.code == '?')
     }
     pub fn merge_blocker(&self) -> Option<&'static str> {
-        if self.head.merge.is_some() {
+        if self.head.rebasing {
+            Some("请先完成当前变基。")
+        } else if self.head.merge.is_some() {
             Some("当前合并尚未结束，请先完成或中止它。")
         } else if self.head.branch.is_empty() || self.head.oid.is_empty() {
             Some("请先切换到有提交的本地分支。")
@@ -106,7 +112,7 @@ impl Git {
             dest.to_str().ok_or("目标路径编码不受支持")?,
         ])?;
         git.root = dest.into();
-        git.load(Scope::default())
+        git.load(self.settings.scope())
             .map_err(|e| format!("已克隆到 {}，打开失败。\n{e}", dest.display()))
     }
 
@@ -144,7 +150,12 @@ impl Git {
         Ok(())
     }
 
-    pub(super) fn merge(&self, now: &Status, source: &Reference, ff_only: bool) -> Result<()> {
+    pub(super) fn merge(
+        &self,
+        now: &Status,
+        source: &Reference,
+        mode: super::MergeMode,
+    ) -> Result<()> {
         if let Some(reason) = now.merge_blocker() {
             return Err(reason.into());
         }
@@ -154,7 +165,11 @@ impl Git {
         {
             return Err("来源分支无效或已更新，请刷新后重新选择。".into());
         }
-        let mode = if ff_only { "--ff-only" } else { "--ff" };
+        let mode = match mode {
+            super::MergeMode::PreferFastForward => "--ff",
+            super::MergeMode::FastForwardOnly => "--ff-only",
+            super::MergeMode::NoFastForward => "--no-ff",
+        };
         if let Err(err) = self.read(&[
             "merge",
             "--no-edit",

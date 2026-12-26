@@ -36,6 +36,7 @@ pub struct Head {
     pub branch: String,
     pub oid: String,
     pub merge: Option<String>,
+    pub rebasing: bool,
 }
 impl Head {
     pub fn label(&self) -> String {
@@ -154,6 +155,10 @@ impl Git {
             self.root
                 .join(self.text(&["rev-parse", "--git-path", "MERGE_HEAD"])?)
         };
+        if let Some(git_dir) = path.parent() {
+            status.head.rebasing = git_dir.join("rebase-merge").is_dir()
+                || git_dir.join("rebase-apply/rebasing").is_file();
+        }
         status.head.merge = match std::fs::read_to_string(path) {
             Ok(oid) => Some(oid.trim().to_owned()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,

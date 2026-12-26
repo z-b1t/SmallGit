@@ -210,16 +210,20 @@ impl Git {
                 return Ok(Patch::note("工作区文件超过 8 MiB，已跳过预览。"));
             }
         }
+        let context = format!("--unified={}", self.settings.context);
         let mut args = vec![
             "diff",
             "--no-color",
             "--no-ext-diff",
             "--no-textconv",
-            "--unified=3",
+            &context,
             "--no-relative",
             "--src-prefix=a/",
             "--dst-prefix=b/",
         ];
+        if self.settings.ignore_space {
+            args.push("--ignore-all-space");
+        }
         match src {
             Source::Work if untracked => {
                 args.push("--no-index");
@@ -242,7 +246,9 @@ impl Git {
         file.paths(&mut args);
         let bytes = self.run(&args, None, PATCH_LIMIT, untracked)?;
         let mut patch = Patch::parse(&bytes);
-        if !matches!(src, Source::History { .. })
+        // Filtered context can differ from the real content. Never apply it.
+        if !self.settings.ignore_space
+            && !matches!(src, Source::History { .. })
             && file.old.is_none()
             && !patch.headers.is_empty()
             && let Ok(text) = std::str::from_utf8(&bytes)

@@ -3,8 +3,6 @@ mod preload;
 use super::*;
 use std::{fs, sync::mpsc, thread};
 
-const CACHED_TABS: usize = 3;
-
 pub struct TabLoad {
     pub root: PathBuf,
     scope: Scope,
@@ -172,7 +170,11 @@ impl Tabs {
         }
         self.active = session.active;
         // The active repository always gets the first load exclusively.
-        self.other = session.roots.into_iter().map(State::restored_tab).collect();
+        self.other = session
+            .roots
+            .into_iter()
+            .map(|root| State::restored_tab(root, current.settings.clone()))
+            .collect();
         let mut selected = self.other.remove(self.active);
         selected.error = std::mem::take(&mut current.error);
         *current = selected;
@@ -182,7 +184,9 @@ impl Tabs {
         }
         // Never wait for a disconnected drive before displaying the selected repo.
         if !self.other.is_empty() {
-            self.preload.schedule();
+            if current.settings.preload {
+                self.preload.schedule();
+            }
             let roots: Vec<_> = self.other.iter().map(|s| s.repo.root.clone()).collect();
             let (send, receive) = mpsc::channel();
             self.validation = Some(receive);
@@ -224,7 +228,7 @@ impl Tabs {
         self.other
             .iter()
             .chain(std::iter::once(current))
-            .filter(|s| s.repo.scope != Scope::default())
+            .filter(|s| s.repo.scope != current.settings.scope())
             .map(|s| (s.repo.root.clone(), s.repo.scope.clone()))
             .collect()
     }
@@ -276,19 +280,57 @@ impl Tabs {
             };
             self.other.insert(position, previous);
             self.active = to;
-            self.trim_cache();
+            self.trim_cache(current.settings.cached_tabs);
         }
     }
-    fn trim_cache(&mut self) {
-        let cached = self
+    fn trim_cache(&mut self, limit: usize) {
+        let mut cached: Vec<_> = self
             .other
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| s.preload_bytes == 0 && !s.suspended() && !s.restoring());
-        if cached.clone().count() > CACHED_TABS
-            && let Some((oldest, _)) = cached.min_by_key(|(_, s)| s.last_used)
-        {
-            self.other[oldest].suspend();
+            .iter_mut()
+            .filter(|s| s.preload_bytes == 0 && !s.suspended() && !s.restoring())
+            .collect();
+        cached.sort_unstable_by_key(|s| std::cmp::Reverse(s.last_used));
+        for tab in cached.into_iter().skip(limit) {
+            tab.suspend();
+        }
+    }
+    pub fn apply_settings(
+        &mut self,
+        current: &mut State,
+        settings: Arc<Settings>,
+        identity_changed: bool,
+    ) {
+        let old = &current.settings;
+        let reload = identity_changed
+            || old.git_path != settings.git_path
+            || old.page != settings.page
+            || old.context != settings.context
+            || old.ignore_space != settings.ignore_space;
+        if old.git_path != settings.git_path {
+            self.library.invalidate();
+        }
+        if reload || old != &settings {
+            self.preload = preload::Queue::default();
+        }
+        if reload || old.preload != settings.preload || old.preload_mib != settings.preload_mib {
+            for tab in &mut self.other {
+                if tab.preload_bytes > 0 {
+                    *tab = State::restored_tab(tab.repo.root.clone(), settings.clone());
+                } else if reload && !tab.restoring() {
+                    tab.suspend();
+                }
+            }
+        }
+        if settings.preload && self.other.iter().any(State::restoring) {
+            self.preload.schedule();
+        }
+        for tab in &mut self.other {
+            tab.apply_settings(settings.clone());
+        }
+        self.trim_cache(settings.cached_tabs);
+        current.apply_settings(settings);
+        if reload {
+            current.refresh();
         }
     }
     // Warm tabs display their own content immediately. For a cold tab retain
@@ -388,8 +430,10 @@ impl Tabs {
                 return;
             }
             current.park();
-            self.other.insert(self.active, std::mem::take(current));
-            self.trim_cache();
+            let next = State::new(current.settings.clone());
+            self.other
+                .insert(self.active, std::mem::replace(current, next));
+            self.trim_cache(current.settings.cached_tabs);
             self.active = self.other.len();
         }
         self.library.remember(&repo);
@@ -409,7 +453,7 @@ impl Tabs {
     }
     pub fn skip_unavailable(&mut self, current: &mut State) {
         if self.other.is_empty() {
-            *current = State::default();
+            *current = State::new(current.settings.clone());
         } else {
             self.active = self.active.min(self.other.len() - 1);
             *current = self.other.remove(self.active);
@@ -427,7 +471,7 @@ impl Tabs {
                 self.active -= 1;
             }
         } else if self.other.is_empty() {
-            *current = State::default();
+            *current = State::new(current.settings.clone());
         } else {
             let to = if i < self.other.len() { i + 1 } else { i - 1 };
             self.activate(current, to, true);
@@ -447,7 +491,7 @@ impl Tabs {
         }
         if let Some(i) = self.close {
             let target = self.at(current, i);
-            if target.draft.is_empty() {
+            if target.draft.is_empty() || target.draft == target.settings.template {
                 self.close = None;
                 self.remove(current, i);
                 ui.request_repaint();

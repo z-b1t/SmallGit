@@ -47,7 +47,7 @@ pub enum Action {
     },
     Merge {
         source: Reference,
-        ff_only: bool,
+        mode: super::MergeMode,
     },
     AbortMerge,
     Discard(DiscardPlan),
@@ -105,6 +105,23 @@ impl Git {
         if now.head != *expected {
             return Err("分支或 HEAD 已发生变化，请确认刷新后的仓库再试。".into());
         }
+        if now.head.rebasing
+            && matches!(
+                action,
+                Action::Commit { .. }
+                    | Action::Checkout(_)
+                    | Action::Switch { .. }
+                    | Action::BranchAt { .. }
+                    | Action::Remote {
+                        kind: Network::Pull | Network::Push,
+                        ..
+                    }
+            )
+        {
+            return Err(
+                "变基尚未完成。解决冲突并暂存后，在终端运行 git rebase --continue。".into(),
+            );
+        }
         match action {
             Action::Hunk(op, hunk) => self.apply_hunk(&now, *op, hunk)?,
             Action::Stage { file, add } => self.stage(&now, file.as_ref(), *add)?,
@@ -152,7 +169,7 @@ impl Git {
                 }
                 self.read(&["switch", "-c", branch, oid])?;
             }
-            Action::Merge { source, ff_only } => self.merge(&now, source, *ff_only)?,
+            Action::Merge { source, mode } => self.merge(&now, source, *mode)?,
             Action::AbortMerge => {
                 if now.head.merge.is_none() {
                     return Err("当前没有正在进行的合并。".into());
@@ -182,13 +199,18 @@ impl Git {
                         self.read(&["fetch", remote])?;
                     }
                     Network::Pull => {
-                        if !now.work.is_empty() || !now.staged.is_empty() {
-                            return Err("请先处理本地更改，再执行仅快进拉取。".into());
+                        if !now.clean() {
+                            return Err("请先完成合并或处理本地更改，再执行拉取。".into());
                         }
+                        let (ff, rebase) = match self.settings.pull {
+                            super::PullMode::FastForwardOnly => ("--ff-only", "--no-rebase"),
+                            super::PullMode::Merge => ("--ff", "--no-rebase"),
+                            super::PullMode::Rebase => ("--ff", "--rebase"),
+                        };
                         self.read(&[
                             "pull",
-                            "--ff-only",
-                            "--no-rebase",
+                            ff,
+                            rebase,
                             "--no-autostash",
                             remote,
                             &format!("refs/heads/{branch}"),

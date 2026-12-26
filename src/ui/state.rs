@@ -18,6 +18,7 @@ pub enum Focus {
     Restore,
 }
 pub enum Job {
+    External(external::Open),
     Restore(String, Option<PathBuf>),
     Publish(git::Head, Action, Option<String>),
     Load(PathBuf, Scope, Focus),
@@ -32,6 +33,7 @@ pub enum Job {
 impl Job {
     fn label(&self) -> &'static str {
         match self {
+            Self::External(_) => "打开外部工具",
             Self::Restore(..) | Self::Load(_, _, Focus::Restore) => "恢复仓库标签",
             Self::Tab(..) => "切换仓库",
             Self::Publish(..) => "推送本次提交",
@@ -49,7 +51,8 @@ impl Job {
     fn loading(&self) -> bool {
         matches!(
             self,
-            Self::Restore(..)
+            Self::External(_)
+                | Self::Restore(..)
                 | Self::Tab(..)
                 | Self::Load(
                     _,
@@ -66,6 +69,7 @@ impl Job {
     }
 }
 enum Outcome {
+    ToolStarted,
     Tabs(tabs::Session, Option<git::Result<Box<Repo>>>),
     Tab(Box<tabs::TabResult>),
     Unavailable,
@@ -99,9 +103,9 @@ pub(super) struct TabTask {
 }
 
 impl TabTask {
-    pub fn start(load: tabs::TabLoad, ui: &Ui<'_>) -> Self {
+    pub fn start(load: tabs::TabLoad, ui: &Ui<'_>, settings: Arc<Settings>) -> Self {
         let root = load.root.clone();
-        let git = Git::new(root.clone());
+        let git = Git::configured(root.clone(), settings);
         let (send, receive) = mpsc::channel();
         let running = Running {
             label: "切换仓库",
@@ -141,6 +145,8 @@ struct Resume {
 }
 
 pub struct State {
+    pub settings: Arc<Settings>,
+    pub next_fetch: Option<Duration>,
     resume: Option<Resume>,
     pub last_used: std::time::Instant,
     pub preload_bytes: usize,
@@ -178,6 +184,8 @@ pub struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
+            settings: Arc::default(),
+            next_fetch: None,
             resume: None,
             last_used: std::time::Instant::now(),
             preload_bytes: 0,
@@ -216,14 +224,49 @@ impl Default for State {
 }
 
 impl State {
-    pub fn restored_tab(root: PathBuf) -> Self {
-        let mut tab = Self::default();
+    pub fn new(settings: Arc<Settings>) -> Self {
+        let mut s = Self::default();
+        s.repo.scope = settings.scope();
+        s.editor.hide_numbers = !settings.line_numbers;
+        s.draft.clone_from(&settings.template);
+        s.settings = settings;
+        s
+    }
+    pub fn apply_settings(&mut self, settings: Arc<Settings>) {
+        if self.settings.template != settings.template
+            && !self.editor.options.amend
+            && (self.draft.is_empty() || self.draft == self.settings.template)
+        {
+            self.draft.clone_from(&settings.template);
+        }
+        if self.settings.line_numbers != settings.line_numbers {
+            self.editor.hide_numbers = !settings.line_numbers;
+        }
+        if self.settings.fetch_minutes != settings.fetch_minutes {
+            self.next_fetch = None;
+        }
+        if self.settings.page != settings.page {
+            self.repo.scope.count = settings.page;
+            if let Some(Job::Load(_, scope, Focus::Restore)) = &mut self.queue {
+                scope.count = settings.page;
+            }
+        }
+        if self.settings.context != settings.context
+            || self.settings.ignore_space != settings.ignore_space
+            || self.settings.git_path != settings.git_path
+        {
+            self.patch = Patch::note("读取差异…");
+        }
+        self.settings = settings;
+    }
+    pub fn restored_tab(root: PathBuf, settings: Arc<Settings>) -> Self {
+        let mut tab = Self::new(settings);
         tab.repo.root = root.clone();
-        tab.request(Job::Load(root, Scope::default(), Focus::Restore));
+        tab.request(Job::Load(root, tab.settings.scope(), Focus::Restore));
         tab
     }
     pub fn prepare_restored(repo: Repo, git: &Git) -> Box<Self> {
-        let mut tab = Box::<Self>::default();
+        let mut tab = Box::new(Self::new(git.settings.clone()));
         tab.install(repo, Focus::Restore);
         if let Some(Job::Diff(source, file)) = tab.queue.take() {
             tab.patch = git
@@ -332,7 +375,7 @@ impl State {
     }
     pub fn open_path(&mut self, path: PathBuf) {
         if !path.as_os_str().is_empty() {
-            self.request(Job::Load(path, Scope::default(), Focus::New));
+            self.request(Job::Load(path, self.settings.scope(), Focus::New));
         }
     }
     fn selection(&self) -> Resume {
@@ -428,7 +471,7 @@ impl State {
             Scope {
                 reference: key,
                 remote: self.repo.scope.remote,
-                count: git::PAGE,
+                count: self.settings.page,
             },
             Focus::Branch,
         );
@@ -540,7 +583,7 @@ impl State {
         }
         if matches!(focus, Focus::New | Focus::Restore) {
             if self.repo.root != repo.root {
-                self.draft.clear();
+                self.draft.clone_from(&self.settings.template);
             }
             self.files_only = false;
         }
@@ -604,6 +647,13 @@ impl State {
         let cloned = running.write && running.load;
         self.running = None;
         match result {
+            Ok(Outcome::ToolStarted) => {
+                if self.patch.note == "读取差异…"
+                    && let Some((source, index)) = self.selected.clone()
+                {
+                    self.choose(source, index);
+                }
+            }
             Ok(Outcome::Tabs(session, opened)) => tabs.restore(self, session, opened, ui),
             Ok(Outcome::Tab(result)) => tabs.loaded(self, *result, ui),
             Ok(Outcome::Unavailable) => {
@@ -616,7 +666,7 @@ impl State {
                     .pull_request
                     .then(|| self.repo.comparison.clone())
                     .flatten();
-                self.draft.clear();
+                self.draft.clone_from(&self.settings.template);
                 self.editor.reset_options();
                 if let Ok(status) = status
                     && status.head.branch == self.repo.current().branch
@@ -731,7 +781,7 @@ impl State {
             Ok(Outcome::Changed(action)) => {
                 match action {
                     Action::Commit { .. } => {
-                        self.draft.clear();
+                        self.draft.clone_from(&self.settings.template);
                         self.editor.reset_options();
                     }
                     Action::Stash { .. } => self.forms.stash_message.clear(),
@@ -746,7 +796,7 @@ impl State {
                         | Action::Merge { .. }
                         | Action::AbortMerge
                 ) {
-                    Scope::default()
+                    self.settings.scope()
                 } else {
                     self.repo.scope.clone()
                 };
@@ -776,7 +826,7 @@ impl State {
             return;
         };
         if let Job::Tab(load) = job {
-            self.adopt_tab(TabTask::start(*load, ui));
+            self.adopt_tab(TabTask::start(*load, ui, self.settings.clone()));
             return;
         }
         let (send, receive) = mpsc::channel();
@@ -791,7 +841,7 @@ impl State {
             _ => self.repo.root.clone(),
         };
         let scopes = matches!(job, Job::Load(_, _, Focus::New)).then(|| tabs.scopes(self));
-        let git = Git::new(path);
+        let git = Git::configured(path, self.settings.clone());
         self.running = Some(Running {
             label: job.label(),
             tab: None,
@@ -811,9 +861,14 @@ impl State {
         let wake = ui.waker();
         thread::spawn(move || {
             let result = match job {
+                Job::External(tool) => tool.launch(&git).map(|()| Outcome::ToolStarted),
                 Job::Restore(contents, path) => {
                     let session = tabs::Session::read(&contents);
-                    let opened = path.map(|p| Git::new(p).load(Scope::default()).map(Box::new));
+                    let opened = path.map(|p| {
+                        Git::configured(p, git.settings.clone())
+                            .load(git.settings.scope())
+                            .map(Box::new)
+                    });
                     Ok(Outcome::Tabs(session, opened))
                 }
                 Job::Tab(_) => unreachable!(),

@@ -1,6 +1,7 @@
 mod branches;
 mod files;
 mod history;
+mod preferences;
 mod remotes;
 mod stash;
 

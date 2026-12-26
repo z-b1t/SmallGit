@@ -83,6 +83,8 @@ enum Tool {
     Branch,
     Refresh,
     Folder,
+    Editor,
+    Terminal,
     Work,
     History,
     About,
@@ -98,7 +100,7 @@ fn run(ui: &mut Ui<'_>, s: &mut State, tool: Tool) {
         Tool::CloneRepo => ui.open_dialog("clone"),
         Tool::Merge => {
             s.forms.merge.clear();
-            s.forms.ff_only = false;
+            s.forms.merge_mode = s.settings.merge;
             ui.open_dialog("merge");
         }
         Tool::Stash => ui.open_dialog("stash"),
@@ -161,6 +163,8 @@ fn run(ui: &mut Ui<'_>, s: &mut State, tool: Tool) {
             ui.open_dialog("network");
         }
         Tool::Refresh => s.refresh(),
+        Tool::Editor => external::open(ui, s, external::Open::Editor(None)),
+        Tool::Terminal => external::open(ui, s, external::Open::Terminal),
         Tool::Folder => {
             #[cfg(windows)]
             let cmd = std::process::Command::new("explorer.exe");
@@ -240,6 +244,8 @@ pub fn top(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
             "仓库",
             &[
                 ("在文件夹中查看", Folder),
+                ("在外部编辑器中打开", Editor),
+                ("在终端中打开", Terminal),
                 ("复制仓库路径", Copy),
                 ("创建或切换分支…", Branch),
                 ("合并分支…", Merge),
@@ -260,6 +266,20 @@ pub fn top(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
             ],
         );
         menu(ui, s, "帮助", &[("关于 GitTools", About)]);
+        let (_, settings) = ui
+            .row()
+            .px(9)
+            .h(26)
+            .gap(5)
+            .rounded(3)
+            .hover(|r| r.bg(BLUE))
+            .children_with_response(|ui| {
+                ui.icon(I::Settings).size(15).text_color(WHITE);
+                ui.text("设置").text_color(WHITE);
+            });
+        if settings.clicked() {
+            ui.open_dialog("settings");
+        }
         ui.spacer();
         if s.ready() {
             ui.text(s.repo.root.display())
@@ -342,7 +362,19 @@ pub fn top(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
         }
     });
     rule(ui);
-    if s.repo.current().merge.is_some() {
+    if s.repo.current().rebasing {
+        ui.row().h(36).disabled(s.locked()).px(12).gap(10).w_fill().bg(Color::hex(0xfff5dd)).children(|ui|{
+            ui.icon(I::GitBranch).size(16);
+            ui.text("变基进行中。解决冲突并暂存后，在终端运行 git rebase --continue，或用 git rebase --abort 中止。")
+                .w_fill().truncate().selectable();
+            if ui.button("查看文件").small().outline().clicked() {
+                run(ui, s, Work);
+            }
+            if ui.button("打开终端").small().primary().clicked() {
+                run(ui, s, Terminal);
+            }
+        });
+    } else if s.repo.current().merge.is_some() {
         ui.row()
             .h(36)
             .disabled(s.locked())
@@ -604,7 +636,7 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
                                 && ui.menu_item("合并到当前分支…").icon(I::GitMerge).clicked()
                             {
                                 s.forms.merge.clone_from(&r.key);
-                                s.forms.ff_only = false;
+                                s.forms.merge_mode = s.settings.merge;
                                 ui.open_dialog("merge");
                             }
                             if k == 3 && ui.menu_item("恢复这条贮藏…").icon(I::Archive).clicked()
@@ -679,7 +711,7 @@ fn show_footer(s: &State) -> bool {
 pub fn workspace_height(ui: &Ui<'_>, s: &State) -> f32 {
     // Menu, repository tabs, toolbar and rule above the workspace.
     let top = TITLE_HEIGHT as f32 + 32. + 30. + 58. + 1.;
-    let merge = if s.repo.current().merge.is_some() {
+    let merge = if s.repo.current().merge.is_some() || s.repo.current().rebasing {
         36.
     } else {
         0.

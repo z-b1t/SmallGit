@@ -2,8 +2,11 @@ mod changes;
 mod chrome;
 mod composer;
 mod dialogs;
+mod external;
+mod fetch;
 mod history;
 mod library;
+mod preferences;
 mod state;
 mod tabs;
 #[cfg(test)]
@@ -12,8 +15,10 @@ mod tests;
 
 use cpui::{App, Color, IconName as I, Key, Options, Shortcut, Theme, Ui};
 use gittools::git::{self, Action, File, Git, Network, Patch, Repo, Scope, Source};
+use gittools::settings::Settings;
 use state::{Focus, Job, State};
 use std::path::PathBuf;
+use std::sync::Arc;
 use tabs::Tabs;
 
 const WHITE: Color = Color::hex(0xffffff);
@@ -33,6 +38,8 @@ const HISTORY_MIN_HEIGHT: f32 = 200.;
 const SPLITTER: f32 = 5.;
 
 struct Desktop {
+    preferences: preferences::Panel,
+    fetch: fetch::AutoFetch,
     focused: bool,
     pending_open: Option<PathBuf>,
     tabs: Tabs,
@@ -46,9 +53,13 @@ impl Desktop {
         Self::with_library(path, library::Library::default())
     }
     fn with_library(mut path: Option<PathBuf>, library: library::Library) -> Self {
-        let mut state = State::default();
+        let file = library.settings_file();
+        let (settings, preferences) = preferences::Panel::load(file);
+        let mut state = State::new(settings);
         let tabs = Tabs::startup(library, &mut state, &mut path);
         Self {
+            preferences,
+            fetch: fetch::AutoFetch::default(),
             focused: false,
             pending_open: path,
             tabs,
@@ -121,6 +132,7 @@ impl App for Desktop {
         }
         let focused = ui.window_focused();
         let modal = [
+            "settings",
             "open-path",
             "error",
             "branch",
@@ -145,6 +157,8 @@ impl App for Desktop {
         if !s.locked() && !modal && !s.picking_folder {
             if let Some(path) = self.pending_open.take() {
                 s.open_path(path);
+            } else if ui.shortcut_pressed(Shortcut::command(',')) {
+                ui.open_dialog("settings");
             } else if ui.shortcut_pressed(Shortcut::command('p')) {
                 self.tabs.library.toggle();
             } else if ui.key_pressed(Key::Escape) && self.tabs.library.visible {
@@ -154,7 +168,11 @@ impl App for Desktop {
             } else if s.ready() && ui.shortcut_pressed(Shortcut::command('w')) {
                 s.close_tab = true;
             } else if ui.key_pressed(Key::F5)
-                || (focused && !self.focused && !s.busy() && !ui.input().pressed)
+                || (s.settings.refresh_focus
+                    && focused
+                    && !self.focused
+                    && !s.busy()
+                    && !ui.input().pressed)
             {
                 s.refresh();
             } else if s.ready() && ui.shortcut_pressed(Shortcut::command('1')) {
@@ -263,7 +281,10 @@ impl App for Desktop {
         s.dispatch(ui, &self.tabs);
         chrome::footer(ui, s);
         dialogs::show(ui, s);
+        self.preferences.show(ui, s, &mut self.tabs);
         self.tabs.finish(ui, s);
+        self.fetch
+            .tick(ui, s, modal || ui.is_dialog_open("settings"));
         // A dialog can enqueue a write after the footer has been drawn.
         s.dispatch(ui, &self.tabs);
         if !ui.is_dialog_open("error") {

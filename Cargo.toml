@@ -6,6 +6,9 @@ publish = false
 
 [dependencies]
 cpui = "=0.4.3"
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+tempfile = "3"
 
 [dev-dependencies]
 png = "0.17.16"

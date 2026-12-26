@@ -159,11 +159,11 @@ fn filters(ui: &mut Ui<'_>, s: &mut State) {
 fn toggle_amend(s: &mut State) {
     s.editor.options.amend = !s.editor.options.amend;
     if let Some(previous) = s.repo.recent_messages.first() {
-        if s.editor.options.amend && s.draft.trim().is_empty() {
+        if s.editor.options.amend && (s.draft.trim().is_empty() || s.draft == s.settings.template) {
             s.draft.clone_from(previous);
             s.editor.prefilled = true;
         } else if !s.editor.options.amend && s.editor.prefilled && &s.draft == previous {
-            s.draft.clear();
+            s.draft.clone_from(&s.settings.template);
         }
         if !s.editor.options.amend {
             s.editor.prefilled = false;
@@ -180,6 +180,10 @@ fn options(ui: &mut Ui<'_>, s: &mut State, amendable: bool) {
         .aria_label("最近的提交说明")
         .response();
     ui.dropdown_menu(&history).children(|ui| {
+        if !s.settings.template.is_empty() && ui.menu_item("使用提交说明模板").clicked() {
+            s.draft.clone_from(&s.settings.template);
+            s.editor.focus = true;
+        }
         ui.menu_label("最近的提交说明");
         for msg in &s.repo.recent_messages {
             let title: String = msg
@@ -238,7 +242,9 @@ fn options(ui: &mut Ui<'_>, s: &mut State, amendable: bool) {
     });
 }
 fn panel(ui: &mut Ui<'_>, s: &mut State) {
-    let amendable = !s.repo.current().oid.is_empty() && s.repo.current().merge.is_none();
+    let amendable = !s.repo.current().oid.is_empty()
+        && s.repo.current().merge.is_none()
+        && !s.repo.current().rebasing;
     ui.column()
         .fill()
         .bg(BAR)
@@ -299,7 +305,9 @@ fn panel(ui: &mut Ui<'_>, s: &mut State) {
                     ui.spacer();
                     let status = &s.repo.status;
                     let disabled = s.locked()
+                        || status.head.rebasing
                         || s.draft.trim().is_empty()
+                        || s.draft == s.settings.template
                         || status.conflicts != 0
                         || (status.staged.is_empty()
                             && status.head.merge.is_none()

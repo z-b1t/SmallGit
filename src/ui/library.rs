@@ -169,6 +169,12 @@ pub fn save_records(path: &Path, contents: &str) -> std::io::Result<()> {
 }
 
 impl Library {
+    pub fn settings_file(&self) -> Option<PathBuf> {
+        self.file
+            .as_ref()
+            .map(|file| file.with_file_name("settings.toml"))
+    }
+
     pub fn tabs_file(&self) -> Option<PathBuf> {
         self.file
             .as_ref()
@@ -287,6 +293,15 @@ impl Library {
             }
         });
     }
+    pub fn invalidate(&mut self) {
+        self.scan = None;
+        for entry in &mut self.entries {
+            entry.refreshed = None;
+        }
+        if self.visible {
+            self.start_scan(true);
+        }
+    }
     fn start_scan(&mut self, force: bool) {
         let order: VecDeque<_> = self
             .entries
@@ -327,7 +342,13 @@ impl Library {
 
     // Fill a bounded number of slots, giving rows currently on screen priority
     // over the recent-project order as the user scrolls or types a search.
-    fn summaries(&mut self, ui: &mut Ui<'_>, active: &Path, visible: &[usize]) {
+    fn summaries(
+        &mut self,
+        ui: &mut Ui<'_>,
+        active: &Path,
+        visible: &[usize],
+        settings: &Arc<Settings>,
+    ) {
         let Some(scan) = &mut self.scan else { return };
         let mut priority = visible.iter().map(|&i| &self.entries[i].root);
         while scan.running < 3 {
@@ -347,9 +368,11 @@ impl Library {
             scan.running += 1;
             let send = scan.send.clone();
             let cancel = scan.cancel.clone();
+            let settings = settings.clone();
             let wake = ui.waker();
             thread::spawn(move || {
                 let git = Git {
+                    settings,
                     root: path.clone(),
                     cancel,
                 };
@@ -545,7 +568,7 @@ impl Library {
                 }
             });
         });
-        self.summaries(ui, &current.repo.root, &visible);
+        self.summaries(ui, &current.repo.root, &visible, &current.settings);
         if let Some(i) = remove {
             let removed = self.entries.remove(i);
             if let Some(scan) = &mut self.scan {

@@ -134,7 +134,7 @@ pub fn show(ui: &mut Ui<'_>, s: &mut State) {
             ui.spacer();
             if s.repo.more && ui.button("加载更多").small().outline().clicked() {
                 let mut scope = s.repo.scope.clone();
-                scope.count += git::PAGE;
+                scope.count += s.settings.page;
                 s.scope(scope, Focus::Keep);
             }
             if ui

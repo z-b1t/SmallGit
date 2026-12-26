@@ -133,7 +133,7 @@ fn merge_diverged_branches_and_guard_changed_source() {
             &head,
             &Action::Merge {
                 source: first,
-                ff_only: false
+                mode: MergeMode::PreferFastForward
             }
         )
         .is_err()
@@ -144,7 +144,7 @@ fn merge_diverged_branches_and_guard_changed_source() {
             &head,
             &Action::Merge {
                 source: source.clone(),
-                ff_only: true
+                mode: MergeMode::FastForwardOnly
             }
         )
         .is_err()
@@ -154,7 +154,7 @@ fn merge_diverged_branches_and_guard_changed_source() {
         &g,
         Action::Merge {
             source,
-            ff_only: false,
+            mode: MergeMode::PreferFastForward,
         },
     );
     assert_eq!(g.load(Scope::default()).unwrap().log[0].parents.len(), 2);
@@ -176,7 +176,7 @@ fn merge_diverged_branches_and_guard_changed_source() {
             &g.status().unwrap().head,
             &Action::Merge {
                 source: source.clone(),
-                ff_only: true
+                mode: MergeMode::FastForwardOnly
             }
         )
         .is_err()
@@ -186,7 +186,7 @@ fn merge_diverged_branches_and_guard_changed_source() {
         &g,
         Action::Merge {
             source,
-            ff_only: true,
+            mode: MergeMode::FastForwardOnly,
         },
     );
     assert_eq!(g.status().unwrap().head.oid, merged);
@@ -204,7 +204,7 @@ fn abort_conflict_and_finish_merge_with_ours() {
     let head = g.status().unwrap().head;
     let merge = Action::Merge {
         source: reference(&g, "refs/heads/feature"),
-        ff_only: false,
+        mode: MergeMode::PreferFastForward,
     };
     assert!(
         g.execute(&head, &merge)
