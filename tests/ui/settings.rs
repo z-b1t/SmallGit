@@ -7,7 +7,7 @@ fn window(dir: &std::path::Path, root: Option<PathBuf>) -> WindowTest {
             motion: 0.,
             ..theme()
         }),
-        screen: Offscreen::new(960., 620. + TITLE_HEIGHT as f32, 1.).unwrap(),
+        screen: Offscreen::new(960., 620., 1.).unwrap(),
     };
     w.wait();
     w

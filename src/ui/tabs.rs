@@ -557,7 +557,7 @@ impl Tabs {
         let first = (self.active + 1).saturating_sub(visible);
         let width = ((ui.window_size().0 - 100.) / visible as f32).min(204.);
         ui.row()
-            .h(30)
+            .h(TAB_HEIGHT)
             .w_fill()
             .px(9)
             .gap(4)

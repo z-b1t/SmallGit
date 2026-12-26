@@ -16,7 +16,7 @@ fn workspace_hunks_keep_the_index_and_worktree_separate() {
     let mut w = WindowTest {
         app: Desktop::new(Some(g.root.clone())),
         ctx: Context::new(theme()),
-        screen: Offscreen::new(1400., 860. + TITLE_HEIGHT as f32, 1.).unwrap(),
+        screen: Offscreen::new(1400., 860., 1.).unwrap(),
     };
     w.wait();
     assert!(!w.app.state.files_only);
@@ -71,7 +71,7 @@ fn hunk_buttons_stay_visible_when_scrolling_wide_diffs() {
     let mut w = WindowTest {
         app: Desktop::new(Some(g.root.clone())),
         ctx: Context::new(theme()),
-        screen: Offscreen::new(960., 620. + TITLE_HEIGHT as f32, 1.).unwrap(),
+        screen: Offscreen::new(960., 620., 1.).unwrap(),
     };
     w.wait();
     w.ctx.input.shortcuts.push(Shortcut::command('1'));
@@ -90,7 +90,7 @@ fn hunk_buttons_stay_visible_when_scrolling_wide_diffs() {
     };
     let original_x = button_x(&w);
     assert!(original_x > 800. && original_x < 930.);
-    w.ctx.input.pointer = Some((812., 265. + TITLE_HEIGHT as f32));
+    w.ctx.input.pointer = Some((812., 265.));
     w.ctx.input.scroll_x = 250_000.;
     w.frame();
     w.settle();

@@ -4,11 +4,10 @@ use super::*;
 fn tabs_and_context_actions() {
     let (tmp, g) = fixture();
     prepare(&g);
-    let caption = TITLE_HEIGHT as f32;
     let mut w = WindowTest {
         app: Desktop::new(Some(g.root.clone())),
         ctx: Context::new(theme()),
-        screen: Offscreen::new(1400., 860. + caption, 1.).unwrap(),
+        screen: Offscreen::new(1400., 860., 1.).unwrap(),
     };
     w.wait();
     w.app.state.draft = "尚未提交的说明".into();
@@ -19,7 +18,7 @@ fn tabs_and_context_actions() {
     w.wait();
     assert_eq!(w.app.state.repo.name(), "测试副本");
     assert!(w.app.state.draft.is_empty());
-    w.click(50., 45. + caption);
+    w.click(50., 45.);
     assert_eq!(w.app.state.repo.name(), "TapTap");
     assert_eq!(w.app.state.draft, "尚未提交的说明");
     w.settle();
@@ -36,38 +35,38 @@ fn tabs_and_context_actions() {
         "Assets/Scripts/Game/PlayerInventory.cs"
     );
     w.escape();
-    w.context(90., 280. + caption);
+    w.context(90., 280.);
     w.screenshot("branch-menu");
-    w.click(164., 344. + caption);
+    w.click(164., 344.);
     w.settle();
     w.screenshot("merge");
     assert_eq!(w.app.state.forms.merge, "refs/heads/feature/inventory");
     w.escape();
-    w.context(410., 250. + caption);
+    w.context(410., 250.);
     w.screenshot("commit-menu");
-    w.click(490., 290. + caption);
+    w.click(490., 290.);
     assert_eq!(
         w.app.state.forms.branch_base.as_deref(),
         Some(w.app.state.repo.log[1].oid.as_str())
     );
     w.escape();
     w.app.state.forms.discard = None;
-    w.click(536., 88. + caption);
+    w.click(536., 88.);
     w.settle();
     w.screenshot("discard");
     assert!(w.app.state.forms.discard.is_some());
     w.escape();
     assert_eq!(g.status().unwrap().work.len(), 3);
-    w.click(470., 88. + caption);
+    w.click(470., 88.);
     w.settle();
     w.screenshot("stash");
     w.click_control(Role::CheckBox, "包含未跟踪文件（1）");
     w.click_control(Role::Button, "贮藏");
     assert!(w.app.state.repo.status.clean());
     assert!(w.app.state.open[3]);
-    w.context(83., 483. + caption);
+    w.context(83., 483.);
     w.screenshot("stash-menu");
-    w.click(140., 523. + caption);
+    w.click(140., 523.);
     w.settle();
     w.screenshot("apply");
     assert!(!w.app.state.forms.stash_oid.is_empty());
@@ -76,19 +75,19 @@ fn tabs_and_context_actions() {
     assert_eq!(g.status().unwrap().staged.len(), 1);
     assert_eq!(g.status().unwrap().work.len(), 3);
     assert!(w.app.state.repo.refs.iter().any(|r| r.group == 3));
-    w.click(1290., 88. + caption);
+    w.click(1290., 88.);
     w.settle();
     w.screenshot("clone");
     w.escape();
-    w.click(260., 46. + caption);
+    w.click(260., 46.);
     assert_eq!(w.app.state.repo.name(), "测试副本");
-    w.click(397., 46. + caption);
+    w.click(397., 46.);
     assert_eq!(w.app.state.repo.name(), "TapTap");
-    w.click(194., 46. + caption);
+    w.click(194., 46.);
     w.escape();
     assert_eq!(w.app.state.draft, "尚未提交的说明");
     w.app.state.draft.clear();
-    w.click(194., 46. + caption);
+    w.click(194., 46.);
     assert!(!w.app.state.ready());
 }
 
@@ -100,19 +99,18 @@ fn clone_form_opens_the_new_checkout() {
     g.read(&["commit", "-qm", "初始"]).unwrap();
     let parent = tmp.0.join("保存到");
     fs::create_dir(&parent).unwrap();
-    let h = TITLE_HEIGHT as f32;
     let mut w = WindowTest {
         app: Desktop::new(Some(g.root.clone())),
         ctx: Context::new(theme()),
-        screen: Offscreen::new(1400., 860. + h, 1.).unwrap(),
+        screen: Offscreen::new(1400., 860., 1.).unwrap(),
     };
     w.wait();
-    w.click(1290., 88. + h);
+    w.click(1290., 88.);
     w.settle();
-    w.click(550., 355. + h / 2.);
+    w.click(550., 355.);
     w.ctx.input.text.push_str(g.root.to_str().unwrap());
     w.frame();
-    w.click(550., 455. + h / 2.);
+    w.click(550., 455.);
     w.ctx.input.text.push_str(parent.to_str().unwrap());
     w.frame();
     w.settle();
@@ -133,14 +131,13 @@ fn double_click_interrupts_history_preview() {
     g.read(&["add", "base"]).unwrap();
     g.read(&["commit", "-qm", "base"]).unwrap();
     g.read(&["branch", "feature"]).unwrap();
-    let h = TITLE_HEIGHT as f32;
     let mut w = WindowTest {
         app: Desktop::new(Some(g.root.clone())),
         ctx: Context::new(theme()),
-        screen: Offscreen::new(1400., 860. + h, 1.).unwrap(),
+        screen: Offscreen::new(1400., 860., 1.).unwrap(),
     };
     w.wait();
-    w.ctx.input.pointer = Some((85., 280. + h));
+    w.ctx.input.pointer = Some((85., 280.));
     for _ in 0..2 {
         w.ctx.input.pressed = true;
         w.frame();
@@ -150,7 +147,7 @@ fn double_click_interrupts_history_preview() {
     w.wait();
     assert_eq!(g.status().unwrap().head.branch, "feature");
     assert_eq!(w.app.state.repo.current().branch, "feature");
-    w.click(83., 307. + h);
+    w.click(83., 307.);
     assert_eq!(w.app.state.repo.target().unwrap().name, "main");
     assert_eq!(g.status().unwrap().head.branch, "feature");
     w.screenshot("branch-preview");
@@ -166,7 +163,7 @@ fn add_tab_does_not_lose_picker_result_on_refocus() {
     let mut w = WindowTest {
         app: Desktop::new(Some(g.root.clone())),
         ctx: Context::new(theme()),
-        screen: Offscreen::new(1400., 860. + TITLE_HEIGHT as f32, 1.).unwrap(),
+        screen: Offscreen::new(1400., 860., 1.).unwrap(),
     };
     w.wait();
     w.app.state.draft = "草稿".into();
@@ -182,7 +179,7 @@ fn add_tab_does_not_lose_picker_result_on_refocus() {
         other.root.canonicalize().unwrap()
     );
     assert!(w.app.state.draft.is_empty());
-    w.click(51., 47. + TITLE_HEIGHT as f32);
+    w.click(51., 47.);
     assert_eq!(w.app.state.draft, "草稿");
 }
 
@@ -193,7 +190,7 @@ fn add_tab_handles_cancel_unavailable_and_busy_refresh() {
     let mut w = WindowTest {
         app: Desktop::new(Some(g.root.clone())),
         ctx: Context::new(theme()),
-        screen: Offscreen::new(1400., 860. + TITLE_HEIGHT as f32, 1.).unwrap(),
+        screen: Offscreen::new(1400., 860., 1.).unwrap(),
     };
     w.wait();
     let key = w.press_add();

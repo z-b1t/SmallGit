@@ -6,7 +6,7 @@ fn new_window(dir: &Path, open: Option<PathBuf>) -> WindowTest {
     WindowTest {
         app: Desktop::with_library(open, library),
         ctx: Context::new(theme()),
-        screen: Offscreen::new(1400., 860. + TITLE_HEIGHT as f32, 1.).unwrap(),
+        screen: Offscreen::new(1400., 860., 1.).unwrap(),
     }
 }
 
@@ -21,13 +21,15 @@ fn exit(mut w: WindowTest) {
 }
 
 fn titles(w: &WindowTest) -> Vec<String> {
-    let top = TITLE_HEIGHT as f64 + 32.;
+    let top = MENU_HEIGHT as f64;
     w.ctx
         .accessibility()
         .nodes
         .iter()
         .filter(|(_, n)| {
-            n.role() == Role::Label && n.bounds().is_some_and(|r| r.y0 >= top && r.y1 <= top + 30.)
+            n.role() == Role::Label
+                && n.bounds()
+                    .is_some_and(|r| r.y0 >= top && r.y1 <= top + TAB_HEIGHT as f64)
         })
         .filter_map(|(_, n)| n.value().map(str::to_owned))
         .collect()

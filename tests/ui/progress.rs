@@ -16,7 +16,7 @@ fn branch_and_pull_show_progress_and_release_the_workspace() {
     let mut w = WindowTest {
         app: Desktop::new(Some(g.root.clone())),
         ctx: Context::new(theme()),
-        screen: Offscreen::new(1400., 860. + TITLE_HEIGHT as f32, 1.).unwrap(),
+        screen: Offscreen::new(1400., 860., 1.).unwrap(),
     };
     w.wait();
     for (action, label, remote) in [
