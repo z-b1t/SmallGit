@@ -1,7 +1,39 @@
 use super::*;
 
 #[cfg(windows)]
+fn ensure_taskbar_icon(ui: &mut Ui<'_>) {
+    use cpui::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        ICON_BIG, ICON_SMALL, SendMessageW, WM_GETICON, WM_SETICON,
+    };
+
+    let Ok(RawWindowHandle::Win32(window)) = ui.window_handle().map(|h| h.as_raw()) else {
+        return;
+    };
+    ui.local_mut(
+        "taskbar-icon",
+        || None,
+        |applied| {
+            if *applied == Some(window.hwnd) {
+                return;
+            }
+            // CPUI 0.4.3 sets only ICON_SMALL. winit owns that 128px icon for the
+            // window's lifetime. Reuse it for ICON_BIG on the same UI thread.
+            let hwnd = window.hwnd.get() as _;
+            unsafe {
+                let icon = SendMessageW(hwnd, WM_GETICON, ICON_SMALL as usize, 0);
+                if icon != 0 {
+                    SendMessageW(hwnd, WM_SETICON, ICON_BIG as usize, icon);
+                    *applied = Some(window.hwnd);
+                }
+            }
+        },
+    );
+}
+
+#[cfg(windows)]
 pub fn title_bar(ui: &mut Ui<'_>, s: &State) {
+    ensure_taskbar_icon(ui);
     let maximized = ui.window_maximized();
     let (label, icon) = if maximized {
         ("还原", I::WindowRestore)
