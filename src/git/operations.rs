@@ -16,11 +16,11 @@ impl File {
 }
 
 impl Status {
+    pub fn has_changes(&self) -> bool {
+        !self.work.is_empty() || !self.staged.is_empty()
+    }
     pub fn clean(&self) -> bool {
-        self.work.is_empty()
-            && self.staged.is_empty()
-            && self.head.merge.is_none()
-            && !self.head.rebasing
+        !self.has_changes() && self.head.merge.is_none() && !self.head.rebasing
     }
     pub fn stash_blocker(&self, untracked: bool, all: bool) -> Option<&'static str> {
         if self.head.oid.is_empty() {

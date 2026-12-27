@@ -55,6 +55,7 @@ struct Desktop {
     sidebar: f32,
     lower: f32,
     detail_width: f32,
+    history_columns: history::Columns,
 }
 impl Desktop {
     fn new(path: Option<PathBuf>) -> Self {
@@ -77,6 +78,7 @@ impl Desktop {
             sidebar: 206.,
             lower: 330.,
             detail_width: 460.,
+            history_columns: history::Columns::default(),
         }
     }
 }
@@ -257,7 +259,9 @@ impl App for Desktop {
                                             .size_second()
                                             .min(195)
                                             .min_rest(HISTORY_MIN_HEIGHT)
-                                            .first(|ui| history::show(ui, s))
+                                            .first(|ui| {
+                                                history::show(ui, s, &mut self.history_columns)
+                                            })
                                             .second(|ui| {
                                                 if let Some(i) = s.commit {
                                                     changes::commit_details(

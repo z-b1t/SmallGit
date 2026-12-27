@@ -814,6 +814,7 @@ impl State {
                     && status.upstream == self.repo.status.upstream
                     && status.ahead == self.repo.status.ahead
                     && status.behind == self.repo.status.behind
+                    && status.has_changes() == self.repo.status.has_changes()
                 {
                     let last = self.selected_path();
                     self.repo.status = status.into();

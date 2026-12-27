@@ -118,7 +118,7 @@ struct Cursor {
 
 pub struct HistoryQuery {
     pub scope: Scope,
-    head: Head,
+    status: std::sync::Arc<Status>,
     refs: Vec<Reference>,
     cursor: Option<Cursor>,
 }
@@ -147,7 +147,7 @@ impl Repo {
         };
         HistoryQuery {
             scope,
-            head: self.current().clone(),
+            status: self.status.clone(),
             refs: self.refs.clone(),
             cursor,
         }
@@ -359,12 +359,10 @@ impl Git {
             let url = data
                 .push_target()
                 .map(|(remote, branch)| threads.spawn(|| repo.comparison_url(remote, branch)));
-            if budget == usize::MAX
-                && (!data.status.work.is_empty() || !data.status.staged.is_empty())
-            {
+            if budget == usize::MAX && data.status.has_changes() {
                 threads.spawn(|| repo.warm_previews(&data.status));
             }
-            let page = repo.history(&data.scope, data.current(), &data.refs, None)?;
+            let page = repo.history(&data.scope, &data.status, &data.refs, None)?;
             let comparison = url.and_then(|task| task.join().ok().flatten());
             Ok::<_, String>((page.ok_or("读取历史失败")?, comparison))
         })?;
@@ -398,26 +396,26 @@ impl Git {
     pub fn history_page(&self, query: HistoryQuery) -> Result<Option<HistoryPage>> {
         let HistoryQuery {
             scope,
-            head,
+            status,
             refs,
             cursor,
         } = query;
         if cursor.is_none() {
-            return self.history(&scope, &head, &refs, None);
+            return self.history(&scope, &status, &refs, None);
         }
         std::thread::scope(|threads| {
             // Check the HEAD identity, including detached HEAD, without
             // enumerating the working tree again for each log page.
             let current_head = threads.spawn(|| {
-                if head.oid.is_empty() {
+                if status.head.oid.is_empty() {
                     self.status().map(|s| s.head)
                 } else {
                     self.history_head()
                 }
             });
             let current_refs = threads.spawn(|| self.refs());
-            let page = self.history(&scope, &head, &refs, cursor);
-            if current_head.join().map_err(|_| "读取状态失败")?? != head
+            let page = self.history(&scope, &status, &refs, cursor);
+            if current_head.join().map_err(|_| "读取状态失败")?? != status.head
                 || current_refs.join().map_err(|_| "读取引用失败")?? != refs
             {
                 return Ok(None);
@@ -445,10 +443,11 @@ impl Git {
     fn history(
         &self,
         scope: &Scope,
-        head: &Head,
+        status: &Status,
         refs: &[Reference],
         cursor: Option<Cursor>,
     ) -> Result<Option<HistoryPage>> {
+        let head = &status.head;
         let target = scope
             .reference
             .as_ref()
@@ -548,9 +547,12 @@ impl Git {
             row.labels = labels.remove(row.oid.as_str()).unwrap_or_default();
         }
         let append = cursor.is_some();
-        let mut layout = cursor
-            .map(|c| c.layout)
-            .unwrap_or_else(|| graph::Layout::new(if target.is_none() { &head.oid } else { "" }));
+        // Only the worktree row needs a lane leading into HEAD from above.
+        let mut layout = match cursor {
+            Some(c) => c.layout,
+            None if target.is_none() && status.has_changes() => graph::Layout::new(&head.oid),
+            None => graph::Layout::default(),
+        };
         layout.extend(&mut log);
         Ok(Some(HistoryPage {
             scope: scope.clone(),

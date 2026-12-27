@@ -1,5 +1,119 @@
 use super::*;
 
+fn history_window(tmp: &Fixture, g: &Git) -> WindowTest {
+    let library = library::Library::load(Some(tmp.0.join("recent.txt")));
+    let mut w = WindowTest {
+        app: Desktop::with_library(Some(g.root.clone()), library),
+        ctx: Context::new(theme()),
+        screen: Offscreen::new(1400., 860., 1.).unwrap(),
+    };
+    w.wait();
+    w
+}
+
+#[test]
+fn history_only_shows_a_worktree_row_for_pending_files() {
+    let (tmp, g) = fixture();
+    g.read(&["commit", "--allow-empty", "-qm", "初始提交"])
+        .unwrap();
+    let mut w = history_window(&tmp, &g);
+    let has = |w: &WindowTest, text: &str| {
+        w.ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .any(|(_, node)| node.value() == Some(text))
+    };
+    assert!(!has(&w, "工作区干净") && !has(&w, "未提交的更改"));
+    assert!(w.app.state.repo.log[0].graph.incoming.is_empty());
+    let first = w.control_rect(Role::Label, "初始提交", 0).y0;
+    w.click_control(Role::Label, "初始提交");
+    assert_eq!(w.app.state.commit, Some(0));
+    fs::write(g.root.join("new.txt"), "new").unwrap();
+    w.app.state.refresh();
+    w.wait();
+    assert_eq!(w.app.state.repo.log[0].graph.incoming.len(), 1);
+    assert_eq!(w.control_rect(Role::Label, "未提交的更改", 0).y0, first);
+    w.click_control(Role::Label, "未提交的更改");
+    assert_eq!(w.app.state.commit, None);
+    w.click_control(Role::Button, "暂存所有");
+    assert!(w.app.state.repo.status.work.is_empty());
+    assert!(has(&w, "未提交的更改"));
+    g.read(&["commit", "-qm", "加入文件"]).unwrap();
+    w.app.state.refresh();
+    w.wait();
+    assert!(!has(&w, "未提交的更改") && !has(&w, "工作区干净"));
+    assert_eq!(w.control_rect(Role::Label, "加入文件", 0).y0, first);
+    w.screenshot("history-clean");
+}
+
+#[test]
+fn history_header_resizes_the_matching_columns() {
+    let (tmp, g) = fixture();
+    g.read(&["commit", "--allow-empty", "-qm", "第一条记录"])
+        .unwrap();
+    g.read(&["commit", "--allow-empty", "-qm", "第二条记录"])
+        .unwrap();
+    g.read(&["switch", "--detach", "HEAD~1"]).unwrap();
+    let mut w = history_window(&tmp, &g);
+    let handles = |w: &WindowTest| {
+        let header = w.control_rect(Role::Label, "图谱", 0);
+        let mut bars: Vec<_> = w
+            .ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == Role::Splitter)
+            .filter_map(|(_, n)| n.bounds())
+            .filter(|r| r.y0 <= header.y0 && r.y1 >= header.y1 && r.height() < 40.)
+            .collect();
+        bars.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+        bars
+    };
+    let row = &w.app.state.repo.log[1];
+    assert_eq!(row.oid, w.app.state.repo.current().oid);
+    let labels = [
+        row.subject.clone(),
+        row.date.clone(),
+        row.author.clone(),
+        git::short(&row.oid).to_owned(),
+    ];
+    for (i, label) in labels.iter().enumerate() {
+        let bars = handles(&w);
+        assert_eq!(bars.len(), 4);
+        let bar = bars[i];
+        let x = (bar.x0 + bar.x1) as f32 * 0.5;
+        let y = (bar.y0 + bar.y1) as f32 * 0.5;
+        let before = w.control_rect(Role::Label, label, 0).x0;
+        let delta = if i == 0 { 460. } else { -40. };
+        w.ctx.input.pointer = Some((x, y));
+        w.ctx.input.pressed = true;
+        w.frame();
+        w.ctx.input.pointer = Some((x + delta, y));
+        w.ctx.input.down = true;
+        w.frame();
+        w.ctx.input.down = false;
+        w.ctx.input.released = true;
+        w.wait();
+        let after = w.control_rect(Role::Label, label, 0).x0;
+        assert_eq!(after - before, f64::from(delta), "{label}");
+        assert_eq!(after, handles(&w)[i].x1);
+    }
+    assert_eq!(w.app.state.commit, None);
+    w.click_control(Role::Label, "第二条记录");
+    assert_eq!(w.app.state.commit, Some(0));
+    w.screenshot("history-resized");
+    let wide = handles(&w);
+    w.screen = Offscreen::new(960., 620., 1.25).unwrap();
+    w.wait();
+    w.screenshot("history-resized-compact");
+    assert_eq!(handles(&w).len(), 3);
+    assert!(w.control_rect(Role::Label, &labels[3], 0).x1 <= 960.);
+    w.screen = Offscreen::new(1400., 860., 1.).unwrap();
+    w.wait();
+    assert_eq!(handles(&w), wide);
+}
+
 #[test]
 fn history_and_file_status_share_staging_layout_and_filter() {
     let (_tmp, g) = fixture();
