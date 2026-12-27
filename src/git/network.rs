@@ -6,6 +6,25 @@ pub struct RemoteUrl {
     pub name: String,
     pub fetch: String,
     pub push: String,
+    pub(super) masked_fetch: bool,
+    masked_push: bool,
+}
+
+pub(super) fn remote_branch<'a>(
+    urls: &'a [RemoteUrl],
+    target: &'a Reference,
+) -> Option<(&'a RemoteUrl, &'a str)> {
+    if target.group != 2 || target.key.strip_prefix("refs/remotes/")? != target.name {
+        return None;
+    }
+    // Both remote and branch names may contain slashes. Never guess between two owners.
+    let mut matches = urls.iter().filter_map(|url| {
+        let branch = target.name.strip_prefix(&url.name)?.strip_prefix('/')?;
+        Some((url, branch))
+    });
+    let (remote, branch) = matches.next()?;
+    (matches.next().is_none() && !remote.name.starts_with('-') && !branch.is_empty())
+        .then_some((remote, branch))
 }
 
 fn display_address(url: &str) -> String {
@@ -66,11 +85,14 @@ impl Git {
             let remote = urls.last_mut().unwrap();
             if let Some(url) = value.strip_suffix(" (fetch)") {
                 remote.fetch = display_address(url);
+                remote.masked_fetch = remote.fetch != url;
             } else if let Some(url) = value.strip_suffix(" (push)") {
                 if !remote.push.is_empty() {
                     remote.push.push_str(" · ");
                 }
-                remote.push.push_str(&display_address(url));
+                let display = display_address(url);
+                remote.masked_push |= display != url;
+                remote.push.push_str(&display);
             }
         }
         Ok(urls)
@@ -81,6 +103,103 @@ impl Git {
             return Err("远程仓库地址已变化，请刷新后确认。".into());
         }
         Ok(())
+    }
+
+    fn check_tracking_ref(&self, target: &Reference) -> Result<()> {
+        if target.group != 2
+            || target.key.strip_prefix("refs/remotes/") != Some(&target.name)
+            || !matches!(target.oid.len(), 40 | 64)
+            || !target.oid.bytes().all(|b| b.is_ascii_hexdigit())
+            || self.text(&[
+                "for-each-ref",
+                "--format=%(refname)%00%(objectname)%00%(objecttype)%00%(symref)",
+                "--",
+                &target.key,
+            ])? != format!("{}\0{}\0commit\0", target.key, target.oid)
+        {
+            return Err("远程跟踪分支已变化，请刷新后重试。".into());
+        }
+        Ok(())
+    }
+
+    pub fn check_comparison(&self, head: &super::Head, target: &Reference) -> Result<()> {
+        if self.history_head()? != *head {
+            return Err("当前 HEAD 已变化，请刷新后重新对比。".into());
+        }
+        self.check_tracking_ref(target)
+    }
+
+    pub(super) fn delete_remote(&self, remote: &RemoteUrl, target: &Reference) -> Result<()> {
+        let urls = self.remote_urls()?;
+        let (current, branch) = remote_branch(&urls, target)
+            .filter(|(url, _)| *url == remote)
+            .ok_or("无法确认远程仓库或地址已变化，请刷新后重试。")?;
+        self.branch_name(branch)?;
+        let name = &current.name;
+        let dst = format!("refs/heads/{branch}");
+        // A custom fetch mapping can refer to a different source, or cause push
+        // to remove a local branch when Git updates its tracking ref.
+        let key = format!("remote.{name}.fetch");
+        let mappings = self.text(&["config", "--null", "--get-regexp", r"^remote\..*\.fetch$"])?;
+        let mut verified = false;
+        for entry in mappings.split_terminator('\0') {
+            let (source, spec) = entry.split_once('\n').ok_or("无法解析远程分支映射。")?;
+            if source == key {
+                let spec = spec.strip_prefix('+').unwrap_or(spec);
+                if verified
+                    || (spec != format!("refs/heads/*:refs/remotes/{name}/*")
+                        && spec != format!("{dst}:{}", target.key))
+                {
+                    return Err("无法确认远程分支映射，请检查获取规则。".into());
+                }
+                verified = true;
+            } else if let Some((_, dest)) = spec.split_once(':')
+                && (dest == target.key
+                    || dest.split_once('*').is_some_and(|(prefix, suffix)| {
+                        target.key.starts_with(prefix) && target.key.ends_with(suffix)
+                    }))
+            {
+                return Err("多个远程仓库映射到同一跟踪分支，已停止删除。".into());
+            }
+        }
+        if !verified
+            || self.text(&[
+                "config",
+                "--type=bool",
+                "--default=false",
+                "--get",
+                &format!("remote.{name}.mirror"),
+            ])? != "false"
+        {
+            return Err("无法确认远程分支映射，请检查获取规则和镜像设置。".into());
+        }
+        // Compare complete effective URLs, including Git URL rewrites. Never
+        // treat a masked display string or a list of push URLs as an identity.
+        let expected = format!("{}\n", current.fetch);
+        if current.masked_fetch
+            || current.masked_push
+            || current.fetch.is_empty()
+            || current.fetch != current.push
+            || self.read(&["remote", "get-url", "--all", "--", name])? != expected.as_bytes()
+            || self.read(&["remote", "get-url", "--push", "--all", "--", name])?
+                != expected.as_bytes()
+        {
+            return Err("删除要求唯一且可核实的远程地址，获取和推送地址必须相同。".into());
+        }
+        self.check_tracking_ref(target)?;
+        self.write(
+            &[
+                "push",
+                "--no-force",
+                "--no-follow-tags",
+                "--recurse-submodules=no",
+                &format!("--force-with-lease={dst}:{}", target.oid),
+                "--",
+                name,
+                &format!(":{dst}"),
+            ],
+            None,
+        )
     }
 
     pub(super) fn pull(

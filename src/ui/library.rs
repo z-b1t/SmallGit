@@ -374,6 +374,7 @@ impl Library {
                     settings,
                     root: path.clone(),
                     cancel,
+                    local_only: false,
                 };
                 let summary = if path.join(".git").exists() {
                     git.summary().ok()

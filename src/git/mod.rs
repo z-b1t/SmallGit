@@ -131,6 +131,18 @@ pub struct HistoryPage {
     pub append: bool,
 }
 impl Repo {
+    pub fn remote_branch<'a>(&'a self, target: &'a Reference) -> Option<(&'a RemoteUrl, &'a str)> {
+        network::remote_branch(&self.urls, target)
+    }
+
+    pub fn pull_request_url(&self, target: &Reference) -> Option<String> {
+        let (remote, branch) = self.remote_branch(target)?;
+        if remote.masked_fetch {
+            return None;
+        }
+        Git::github_comparison(&remote.fetch, branch)
+    }
+
     pub fn history_query(&self, scope: Scope) -> HistoryQuery {
         let cursor = if self.more
             && scope.count > self.scope.count
@@ -192,6 +204,16 @@ impl Repo {
 impl Git {
     fn comparison_url(&self, remote: &str, branch: &str) -> Option<String> {
         let url = self.text(&["remote", "get-url", "--push", remote]).ok()?;
+        Self::github_comparison(&url, branch)
+    }
+
+    fn github_comparison(url: &str, branch: &str) -> Option<String> {
+        if branch
+            .split('/')
+            .any(|part| matches!(part, "" | "." | ".."))
+        {
+            return None;
+        }
         let path = [
             "https://github.com/",
             "git@github.com:",
@@ -199,8 +221,8 @@ impl Git {
         ]
         .iter()
         .find_map(|prefix| url.strip_prefix(prefix))?
-        .trim_end_matches('/')
-        .trim_end_matches(".git");
+        .trim_end_matches('/');
+        let path = path.strip_suffix(".git").unwrap_or(path);
         if path.split('/').count() != 2
             || path.split('/').any(|p| matches!(p, "" | "." | ".."))
             || !path

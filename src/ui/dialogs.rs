@@ -102,7 +102,7 @@ fn label(ui: &mut Ui<'_>, text: &str, width: u32) {
 #[derive(Default)]
 pub struct Forms {
     branch: branch::Form,
-    network: Option<network::Form>,
+    network: Option<network::Dialog>,
     pub repository: Option<repository::Form>,
     pub batch: Option<discard::Form>,
     pub branch_base: Option<String>,

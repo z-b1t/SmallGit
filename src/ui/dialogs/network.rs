@@ -1,5 +1,13 @@
 use super::*;
 use git::{PullMode, PullOptions, PushBranch};
+mod compare;
+
+// Share the network modal so shortcuts and automatic refresh remain suspended.
+pub(super) enum Dialog {
+    Transfer(Form),
+    Delete(git::RemoteUrl, git::Reference),
+    Compare(Box<compare::Comparison>),
+}
 
 struct Row {
     local: git::Reference,
@@ -20,6 +28,19 @@ pub(super) struct Form {
 }
 
 impl Form {
+    fn new(kind: Network, remote: String, mode: PullMode) -> Self {
+        Self {
+            kind,
+            remote,
+            destination: String::new(),
+            options: PullOptions::new(mode),
+            rows: Vec::new(),
+            force: false,
+            tags: false,
+            pending: None,
+        }
+    }
+
     fn select_remote(&mut self, repo: &Repo) {
         self.force = false;
         self.tags = false;
@@ -60,19 +81,52 @@ pub fn open_network(ui: &mut Ui<'_>, s: &mut State, kind: Network) {
                 .cloned()
         })
         .unwrap_or_default();
-    let mut form = Form {
-        kind,
-        remote,
-        destination: String::new(),
-        options: PullOptions::new(s.settings.pull),
-        rows: Vec::new(),
-        force: false,
-        tags: false,
-        pending: None,
-    };
+    let mut form = Form::new(kind, remote, s.settings.pull);
     form.select_remote(repo);
-    s.forms.network = Some(form);
+    s.forms.network = Some(Dialog::Transfer(form));
     ui.open_dialog("network");
+}
+
+impl Forms {
+    pub fn pull_from(
+        &mut self,
+        ui: &mut Ui<'_>,
+        remote: &git::RemoteUrl,
+        branch: &str,
+        mode: PullMode,
+    ) {
+        let mut form = Form::new(Network::Pull, remote.name.clone(), mode);
+        form.destination = branch.into();
+        self.network = Some(Dialog::Transfer(form));
+        ui.open_dialog("network");
+    }
+
+    pub fn confirm_remote_delete(
+        &mut self,
+        ui: &mut Ui<'_>,
+        remote: &git::RemoteUrl,
+        target: &git::Reference,
+    ) {
+        self.network = Some(Dialog::Delete(remote.clone(), target.clone()));
+        ui.open_dialog("network");
+    }
+
+    pub fn compare(
+        &mut self,
+        ui: &mut Ui<'_>,
+        repo: &Repo,
+        target: &git::Reference,
+        settings: &Arc<Settings>,
+    ) {
+        self.network = Some(Dialog::Compare(Box::new(compare::Comparison::new(
+            ui, repo, target, settings,
+        ))));
+        ui.open_dialog("network");
+    }
+
+    pub fn comparing(&self) -> bool {
+        matches!(&self.network, Some(Dialog::Compare(view)) if view.busy())
+    }
 }
 
 fn push_branch_field(ui: &mut Ui<'_>, text: &mut String, branches: &[&str]) {
@@ -281,13 +335,38 @@ fn push_action(form: &Form, repo: &Repo, remote: &git::RemoteUrl) -> git::Result
 
 pub(super) fn show(ui: &mut Ui<'_>, s: &mut State) {
     let locked = s.locked();
-    let Some(form) = &mut s.forms.network else {
-        return;
-    };
     if !ui.is_dialog_open("network") {
         s.forms.network = None;
         return;
     }
+    let form = match &mut s.forms.network {
+        Some(Dialog::Transfer(form)) => form,
+        Some(Dialog::Compare(view)) => {
+            view.show(ui, s.editor.hide_numbers);
+            return;
+        }
+        Some(Dialog::Delete(remote, target)) => {
+            let mut job = None;
+            ui.dialog("network").title("删除远程分支").children(|ui| {
+                ui.text(&target.name).font_semibold().selectable().w_fill();
+                ui.text(&remote.fetch).muted().selectable().w_fill();
+                ui.text(format_args!("预期提交  {}", git::short(&target.oid))).w_fill();
+                ui.text("将删除远端分支，其他协作者也会受到影响。本地分支会保留。远端版本变化时停止删除。")
+                    .text_color(RED).w_fill();
+                if buttons(ui, "network", "确认删除", locked) {
+                    job = Some(Job::Write(Action::DeleteRemote {
+                        remote: remote.clone(),
+                        target: target.clone(),
+                    }));
+                }
+            });
+            if let Some(job) = job {
+                s.request(job);
+            }
+            return;
+        }
+        None => return,
+    };
     let repo = &s.repo;
     let (title, width) = match form.kind {
         Network::Push => (format!("推送  ·  {}", repo.name()), 810.),

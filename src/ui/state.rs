@@ -314,7 +314,7 @@ impl State {
         !self.repo.root.as_os_str().is_empty()
     }
     pub fn busy(&self) -> bool {
-        self.saving || self.queue.is_some() || self.running.is_some()
+        self.saving || self.queue.is_some() || self.running.is_some() || self.forms.comparing()
     }
     pub fn locked(&self) -> bool {
         self.saving
@@ -910,8 +910,12 @@ impl State {
             write: job.writing(),
             remote: matches!(
                 job,
-                Job::Write(Action::Remote { .. } | Action::Pull { .. } | Action::Push { .. })
-                    | Job::Publish(..)
+                Job::Write(
+                    Action::Remote { .. }
+                        | Action::Pull { .. }
+                        | Action::Push { .. }
+                        | Action::DeleteRemote { .. }
+                ) | Job::Publish(..)
                     | Job::Clone(..)
             ),
         });

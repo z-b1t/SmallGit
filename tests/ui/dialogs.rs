@@ -10,6 +10,211 @@ fn open(g: &Git, width: f32, height: f32) -> WindowTest {
     w
 }
 
+fn branch_menu(w: &mut WindowTest, name: &str) {
+    let rect = w.control_rect(Role::Label, name, 0);
+    assert!(rect.x0 < 206.);
+    w.context(rect.x0 as f32 + 4., (rect.y0 + 8.) as f32);
+}
+
+fn has_text(w: &WindowTest, text: &str) -> bool {
+    w.ctx
+        .accessibility()
+        .nodes
+        .iter()
+        .any(|(_, n)| n.value() == Some(text))
+}
+
+fn remote_window() -> (Fixture, Git, Git, WindowTest) {
+    let (tmp, g) = fixture();
+    g.read(&["commit", "--allow-empty", "-qm", "base"]).unwrap();
+    let bare = tmp.0.join("team.git");
+    let path = bare.to_str().unwrap();
+    g.read(&["clone", "--bare", ".", path]).unwrap();
+    g.read(&["remote", "add", "origin", path]).unwrap();
+    g.read(&["fetch", "origin"]).unwrap();
+    g.read(&["branch", "-u", "origin/main"]).unwrap();
+    g.read(&["remote", "add", "team", path]).unwrap();
+    g.read(&["switch", "-c", "source"]).unwrap();
+    for name in ["a.txt", "b.txt"] {
+        fs::write(g.root.join(name), format!("remote {name}\n")).unwrap();
+    }
+    g.read(&["add", "."]).unwrap();
+    g.read(&["commit", "-qm", "changes"]).unwrap();
+    g.read(&["push", "team", "source:refs/heads/feature/ui"])
+        .unwrap();
+    g.read(&["switch", "main"]).unwrap();
+    let w = open(&g, 1100., 700.);
+    (tmp, g, Git::new(bare), w)
+}
+
+#[test]
+fn remote_menu_uses_clicked_row_and_requires_pull_confirmation() {
+    let (_tmp, g, _, mut w) = remote_window();
+    let before = g.status().unwrap().head;
+    w.click_control(Role::Label, "origin/main");
+    branch_menu(&mut w, "team/feature/ui");
+    w.screenshot("remote-menu");
+    let tree = w.ctx.accessibility();
+    let items: Vec<_> = tree
+        .nodes
+        .iter()
+        .filter(|(_, n)| n.role() == Role::MenuItem)
+        .filter_map(|(_, n)| n.label())
+        .collect();
+    assert_eq!(
+        items,
+        [
+            "检出 team/feature/ui...",
+            "拉取 team/feature/ui 到当前分支",
+            "与当前对比",
+            "删除 team/feature/ui",
+            "创建拉取请求...",
+            "查看历史",
+            "合并到当前分支…",
+            "复制名称",
+            "复制提交 ID",
+        ]
+    );
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some("创建拉取请求...") && n.is_disabled())
+    );
+    w.click_control(Role::MenuItem, "拉取 team/feature/ui 到当前分支");
+    for selected in ["team", "feature/ui"] {
+        assert!(
+            w.ctx
+                .accessibility()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.role() == Role::ComboBox && n.value() == Some(selected))
+        );
+    }
+    w.click_control(Role::Button, "取消");
+    w.settle();
+    assert_eq!(g.status().unwrap().head, before);
+    assert_eq!(w.app.state.repo.target().unwrap().name, "origin/main");
+    branch_menu(&mut w, "team/feature/ui");
+    w.click_control(Role::MenuItem, "拉取 team/feature/ui 到当前分支");
+    w.click_control(Role::Button, "拉取");
+    w.settle();
+    assert_eq!(w.app.state.repo.current().branch, "main");
+    assert_eq!(
+        w.app.state.repo.current().oid,
+        g.text(&["rev-parse", "source"]).unwrap()
+    );
+    assert_eq!(g.status().unwrap().upstream, "origin/main");
+    branch_menu(&mut w, "main");
+    assert!(
+        !w.ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some("与当前对比"))
+    );
+}
+
+#[test]
+fn remote_menu_checkout_delete_cancel_and_refresh() {
+    let (_tmp, g, bare, mut w) = remote_window();
+    branch_menu(&mut w, "team/feature/ui");
+    w.click_control(Role::MenuItem, "检出 team/feature/ui...");
+    let status = g.status().unwrap();
+    assert_eq!(status.head.branch, "feature/ui");
+    assert_eq!(status.upstream, "team/feature/ui");
+    branch_menu(&mut w, "team/feature/ui");
+    w.click_control(Role::MenuItem, "删除 team/feature/ui");
+    w.settle();
+    assert!(
+        has_text(&w, git::short(&status.head.oid))
+            || has_text(&w, &format!("预期提交  {}", git::short(&status.head.oid)))
+    );
+    w.click_control(Role::Button, "取消");
+    w.settle();
+    let key = "refs/heads/feature/ui";
+    assert_eq!(bare.text(&["rev-parse", key]).unwrap(), status.head.oid);
+    branch_menu(&mut w, "team/feature/ui");
+    w.click_control(Role::MenuItem, "删除 team/feature/ui");
+    w.settle();
+    w.click_control(Role::Button, "确认删除");
+    assert!(bare.text(&["rev-parse", "--verify", key]).is_err());
+    assert_eq!(g.status().unwrap().head, status.head);
+    assert!(
+        !w.app
+            .state
+            .repo
+            .refs
+            .iter()
+            .any(|r| r.key == "refs/remotes/team/feature/ui")
+    );
+}
+
+#[test]
+fn remote_menu_comparison_is_read_only_and_switches_files() {
+    let (_tmp, g, _, mut w) = remote_window();
+    let pending = g.root.join("pending");
+    fs::write(&pending, "index").unwrap();
+    g.read(&["add", "pending"]).unwrap();
+    fs::write(&pending, "work").unwrap();
+    w.app.state.refresh();
+    w.wait();
+    let before = g.status().unwrap();
+    branch_menu(&mut w, "team/feature/ui");
+    w.click_control(Role::MenuItem, "与当前对比");
+    w.screenshot("remote-comparison");
+    assert!(has_text(&w, "remote a.txt") && has_text(&w, "+1"));
+    assert!(!has_text(&w, "remote b.txt"));
+    w.click_control(Role::Label, "b.txt");
+    assert!(has_text(&w, "remote b.txt") && !has_text(&w, "remote a.txt"));
+    w.click_control(Role::Button, "关闭");
+    w.settle();
+    branch_menu(&mut w, "origin/main");
+    w.click_control(Role::MenuItem, "与当前对比");
+    assert!(has_text(&w, "两个提交之间没有文件差异。"));
+    w.escape();
+    let after = g.status().unwrap();
+    assert_eq!(before.head, after.head);
+    assert_eq!(before.index, after.index);
+    assert_eq!(fs::read_to_string(&pending).unwrap(), "work");
+    assert!(!g.root.join("a.txt").exists());
+    g.read(&["update-ref", "refs/remotes/team/feature/ui", "HEAD"])
+        .unwrap();
+    branch_menu(&mut w, "team/feature/ui");
+    w.click_control(Role::MenuItem, "与当前对比");
+    assert!(has_text(&w, "远程跟踪分支已变化，请刷新后重试。"));
+    assert!(!has_text(&w, "remote a.txt"));
+}
+
+#[test]
+fn remote_menu_comparison_without_head_and_github_availability() {
+    let (_tmp, g) = fixture();
+    let (_server_tmp, server) = fixture();
+    server
+        .read(&["commit", "--allow-empty", "-qm", "base"])
+        .unwrap();
+    g.read(&["remote", "add", "team", server.root.to_str().unwrap()])
+        .unwrap();
+    g.read(&["fetch", "team"]).unwrap();
+    g.read(&[
+        "remote",
+        "set-url",
+        "team",
+        "https://github.com/example/project.git",
+    ])
+    .unwrap();
+    let mut w = open(&g, 960., 620.);
+    branch_menu(&mut w, "team/main");
+    assert!(
+        w.ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some("创建拉取请求...") && !n.is_disabled())
+    );
+    w.click_control(Role::MenuItem, "与当前对比");
+    assert!(has_text(&w, "当前 HEAD 尚无提交，无法对比。"));
+}
+
 #[test]
 fn toolbar_and_repository_dialogs() {
     let (tmp, g) = fixture();

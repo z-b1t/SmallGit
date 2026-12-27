@@ -606,6 +606,56 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
                                     .text_color(if head || active { BLUE } else { INK });
                             });
                         ui.context_menu(&entry).children(|ui| {
+                            if k == 2 {
+                                let selected = s.repo.remote_branch(r);
+                                if ui
+                                    .menu_item(format_args!("检出 {}...", r.name))
+                                    .icon(I::GitBranch)
+                                    .clicked()
+                                {
+                                    checkout = Some(r.clone());
+                                }
+                                if ui
+                                    .menu_item(format_args!("拉取 {} 到当前分支", r.name))
+                                    .icon(I::ArrowDown)
+                                    .clicked()
+                                {
+                                    if let Some((remote, branch)) = selected {
+                                        s.forms.pull_from(ui, remote, branch, s.settings.pull);
+                                    } else {
+                                        ui.toast("无法确认对应的远程仓库，请检查远程名称。")
+                                            .danger();
+                                    }
+                                }
+                                ui.menu_separator();
+                                if ui.menu_item("与当前对比").icon(I::FileDiff).clicked() {
+                                    s.forms.compare(ui, &s.repo, r, &s.settings);
+                                }
+                                ui.menu_separator();
+                                if ui
+                                    .menu_item(format_args!("删除 {}", r.name))
+                                    .icon(I::Trash)
+                                    .danger()
+                                    .clicked()
+                                {
+                                    if let Some((remote, _)) = selected {
+                                        s.forms.confirm_remote_delete(ui, remote, r);
+                                    } else {
+                                        ui.toast("无法确认对应的远程仓库，已停止删除。").danger();
+                                    }
+                                }
+                                ui.menu_separator();
+                                let link = s.repo.pull_request_url(r);
+                                if ui
+                                    .menu_item("创建拉取请求...")
+                                    .disabled(link.is_none())
+                                    .clicked()
+                                    && let Some(url) = link
+                                {
+                                    composer::open_comparison(ui, &url);
+                                }
+                                ui.menu_separator();
+                            }
                             if ui.menu_item("查看历史").icon(I::History).clicked() {
                                 next = Some(r.key.clone());
                             }

@@ -19,6 +19,7 @@ pub struct Git {
     pub root: PathBuf,
     pub settings: Arc<crate::settings::Settings>,
     pub cancel: Arc<AtomicBool>,
+    pub local_only: bool,
 }
 
 #[cfg(windows)]
@@ -118,6 +119,7 @@ impl Git {
             root,
             settings,
             cancel: Arc::default(),
+            local_only: false,
         }
     }
     pub fn read(&self, args: &[&str]) -> Result<Vec<u8>> {
@@ -211,6 +213,11 @@ impl Git {
             return Err("已取消操作".into());
         }
         let mut cmd = Command::new(self.settings.git_program());
+        if self.local_only {
+            // Partial clones can otherwise fetch missing objects during a diff.
+            cmd.env("GIT_NO_LAZY_FETCH", "1")
+                .env("GIT_ALLOW_PROTOCOL", "");
+        }
         if args.first() == Some(&"fetch") && args.contains(&"--no-write-fetch-head") {
             cmd.env("GCM_INTERACTIVE", "Never")
                 .env("GIT_ASKPASS", "")

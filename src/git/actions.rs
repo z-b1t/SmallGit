@@ -48,6 +48,10 @@ pub enum Action {
         checkout: bool,
     },
     DeleteBranch(Reference),
+    DeleteRemote {
+        remote: super::RemoteUrl,
+        target: Reference,
+    },
     Configure(Box<super::RepositoryConfig>),
     DiscardBatch(Box<super::DiscardBatch>),
     Hunk(super::HunkOp, super::Hunk),
@@ -104,6 +108,7 @@ impl Action {
             Self::Push { .. } => "推送",
             Self::CreateBranch { .. } => "创建分支",
             Self::DeleteBranch(_) => "删除分支",
+            Self::DeleteRemote { .. } => "删除远程分支",
             Self::Configure(_) => "保存仓库设置",
             Self::DiscardBatch(_) => "丢弃更改",
             Self::Hunk(super::HunkOp::Stage, _) => "暂存区块",
@@ -182,6 +187,7 @@ impl Git {
                 Action::Commit { .. }
                     | Action::CreateBranch { .. }
                     | Action::DeleteBranch(_)
+                    | Action::DeleteRemote { .. }
                     | Action::Pull { .. }
                     | Action::Push { .. }
                     | Action::Checkout(_)
@@ -211,6 +217,7 @@ impl Git {
                 branches,
                 tags,
             } => self.push_branches(remote, branches, *tags)?,
+            Action::DeleteRemote { remote, target } => self.delete_remote(remote, target)?,
             Action::Configure(config) => self.configure(config)?,
             Action::DiscardBatch(plan) => self.discard_batch(&now, plan)?,
             Action::CreateBranch {
