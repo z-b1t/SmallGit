@@ -175,7 +175,7 @@ fn pull_without_fetched_refs_needs_refresh() {
     g.read(&["remote", "add", "origin", g.root.to_str().unwrap()])
         .unwrap();
     let mut w = open(&g, 960., 620.);
-    let terminal = w.control_rect(Role::Label, "命令行", 0);
+    let terminal = w.control_rect(Role::Label, "Git 命令行", 0);
     let folder = w.control_rect(Role::Label, "文件夹", 0);
     assert!(terminal.x1 < folder.x0);
     assert!(w.control_rect(Role::Label, "打开仓库", 0).x1 <= 960.);
@@ -224,6 +224,12 @@ fn stash_resets_options_on_cancel_and_stashes_only_selected_files() {
 #[test]
 fn external_tools_use_native_paths_for_the_active_repository() {
     let (tmp, g) = fixture();
+    let install = tmp.0.join("Git for Windows");
+    let bash = install.join("git-bash.exe");
+    fs::create_dir_all(install.join("cmd")).unwrap();
+    fs::write(&bash, []).unwrap();
+    let git_exe = install.join("cmd/git.exe");
+    fs::write(&git_exe, []).unwrap();
     let other = tmp.0.join("另一个 仓库 & tools");
     g.read(&["init", "-q", "-b", "main", other.to_str().unwrap()])
         .unwrap();
@@ -234,14 +240,26 @@ fn external_tools_use_native_paths_for_the_active_repository() {
     for expected in [other, g.root] {
         let mut active = Git::new(w.app.state.repo.root.clone());
         let cfg = Arc::make_mut(&mut active.settings);
+        cfg.git_path = git_exe.to_str().unwrap().to_owned();
         cfg.terminal = smallgit::settings::Terminal::Custom;
         cfg.terminal_path = "test-terminal.exe".to_owned();
         let cmd = external::folder(&active).unwrap();
         assert_eq!(cmd.get_args().collect::<Vec<_>>(), [expected.as_os_str()]);
         let cmd = external::terminal(&active).unwrap();
+        assert_eq!(cmd.get_program(), "test-terminal.exe");
         assert_eq!(
             cmd.get_current_dir().unwrap().as_os_str(),
             expected.as_os_str()
+        );
+        let cmd = external::git_bash(&active).unwrap();
+        assert_eq!(cmd.get_program(), bash.as_os_str());
+        assert_eq!(cmd.get_current_dir(), Some(expected.as_path()));
+        assert_eq!(
+            cmd.get_args().collect::<Vec<_>>(),
+            [std::ffi::OsString::from(format!(
+                "--cd={}",
+                expected.display()
+            ))]
         );
         w.click(50., 45.);
     }

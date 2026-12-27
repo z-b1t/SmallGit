@@ -12,6 +12,7 @@ pub enum Open {
     Config,
     Folder,
     Editor(Option<String>),
+    GitBash,
     Terminal,
     Compare(Source, File),
     Conflict(File),
@@ -110,8 +111,46 @@ pub(super) fn folder(git: &Git) -> git::Result<Command> {
     Ok(cmd)
 }
 
-pub(super) fn terminal(git: &Git) -> git::Result<Command> {
+pub(super) fn git_bash(git: &Git) -> git::Result<Command> {
     let root = repo_directory(git)?;
+    let git_exe = if git.settings.git_path.is_empty() {
+        find(&["git.exe"], &[]).ok()
+    } else {
+        Some(PathBuf::from(&git.settings.git_path))
+    };
+    // Git for Windows ships git.exe in cmd, bin or mingw64/bin.
+    let bundled = git_exe
+        .as_deref()
+        .filter(|p| p.is_absolute())
+        .and_then(Path::parent)
+        .and_then(Path::parent)
+        .and_then(|dir| {
+            if matches!(dir.file_name()?.to_str()?, "mingw64" | "mingw32" | "usr") {
+                dir.parent()
+            } else {
+                Some(dir)
+            }
+        })
+        .map(|dir| dir.join("git-bash.exe"))
+        .filter(|p| p.is_file());
+    let exe = match bundled {
+        Some(path) => path,
+        None => find(
+            &["git-bash.exe"],
+            &[
+                ("ProgramFiles", "Git/git-bash.exe"),
+                ("LOCALAPPDATA", "Programs/Git/git-bash.exe"),
+            ],
+        )
+        .map_err(|_| "未找到 Git Bash。请安装 Git for Windows，或在设置中指定其 git.exe 路径。")?,
+    };
+    let mut cmd = Command::new(exe);
+    cmd.current_dir(&root)
+        .arg(format!("--cd={}", root.display()));
+    Ok(cmd)
+}
+
+pub(super) fn terminal(git: &Git) -> git::Result<Command> {
     let v = &git.settings;
     let exe = match v.terminal {
         Terminal::PowerShell => find(
@@ -129,25 +168,10 @@ pub(super) fn terminal(git: &Git) -> git::Result<Command> {
             &["wt.exe"],
             &[("LOCALAPPDATA", "Microsoft/WindowsApps/wt.exe")],
         )?,
-        Terminal::GitBash => {
-            let git_exe = if !v.git_path.is_empty() {
-                Some(PathBuf::from(&v.git_path))
-            } else {
-                find(&["git.exe"], &[]).ok()
-            };
-            let bash = git_exe
-                .as_deref()
-                .and_then(Path::parent)
-                .and_then(Path::parent)
-                .map(|p| p.join("git-bash.exe"))
-                .filter(|p| p.is_file());
-            match bash {
-                Some(path) => path,
-                None => find(&["git-bash.exe"], &[("ProgramFiles", "Git/git-bash.exe")])?,
-            }
-        }
+        Terminal::GitBash => return git_bash(git),
         Terminal::Custom => PathBuf::from(&v.terminal_path),
     };
+    let root = repo_directory(git)?;
     let mut cmd = Command::new(exe);
     cmd.current_dir(&root);
     #[cfg(windows)]
@@ -159,9 +183,6 @@ pub(super) fn terminal(git: &Git) -> git::Result<Command> {
     match v.terminal {
         Terminal::WindowsTerminal => {
             cmd.arg("-d").arg(&root);
-        }
-        Terminal::GitBash => {
-            cmd.arg(format!("--cd={}", root.display()));
         }
         Terminal::CommandPrompt => {
             cmd.arg("/D");
@@ -311,6 +332,7 @@ impl Open {
                 cmd
             }
             Open::Folder => folder(git)?,
+            Open::GitBash => git_bash(git)?,
             Open::Terminal => terminal(git)?,
             Open::Compare(src, file) => {
                 let mut cmd = comparison(v)?;

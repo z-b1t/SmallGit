@@ -908,7 +908,7 @@ fn tools(ui: &mut Ui<'_>, v: &mut Settings) {
         }
         hint(
             ui,
-            "在「仓库」菜单打开编辑器或终端，右键文件可比较两个版本的副本。",
+            "「仓库 → 在终端中打开」使用默认终端。工具栏「Git 命令行」始终打开 Git Bash。",
         );
     });
     rule(ui);
