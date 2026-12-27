@@ -3,11 +3,11 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
-    <key>CFBundleExecutable</key><string>GitTools</string>
-    <key>CFBundleIconFile</key><string>GitTools.icns</string>
+    <key>CFBundleExecutable</key><string>SmallGit</string>
+    <key>CFBundleIconFile</key><string>SmallGit.icns</string>
     <key>CFBundleIdentifier</key><string>io.github.z-b1t.smallgit</string>
-    <key>CFBundleName</key><string>GitTools</string>
-    <key>CFBundleDisplayName</key><string>GitTools</string>
+    <key>CFBundleName</key><string>SmallGit</string>
+    <key>CFBundleDisplayName</key><string>SmallGit</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundleShortVersionString</key><string>@VERSION@</string>

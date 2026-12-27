@@ -1,6 +1,94 @@
 use super::*;
-use cpui::Rect;
-use gittools::{git::Commit, graph::VISIBLE};
+use cpui::{Rect, Style};
+use smallgit::{git::Commit, graph::VISIBLE};
+
+#[derive(Clone, Copy)]
+pub(super) struct Columns {
+    graph: f32,
+    date: f32,
+    author: f32,
+    hash: f32,
+}
+
+impl Default for Columns {
+    fn default() -> Self {
+        Self {
+            graph: 59.,
+            date: 147.,
+            author: 102.,
+            hash: 91.,
+        }
+    }
+}
+
+fn title(ui: &mut Ui<'_>, label: impl std::fmt::Display) -> f32 {
+    ui.row().fill().center().children(|ui| {
+        ui.text(label);
+    });
+    ui.available_width()
+}
+
+impl Columns {
+    // Keep the user's widths when a smaller window temporarily constrains a pane.
+    // The subject takes the space left between the graph and the trailing columns.
+    fn header(&mut self, ui: &mut Ui<'_>, s: &State, compact: bool) -> (Self, f32) {
+        const MIN_SUBJECT: f32 = 200.;
+        const MIN_DATE: f32 = 90.;
+        const MIN_AUTHOR: f32 = 60.;
+        let lanes = if s.filter.is_empty() {
+            s.max_column.min(VISIBLE - 1)
+        } else {
+            0
+        };
+        let min_graph = (lanes * 16 + 32).max(44) as f32;
+        let min_left = min_graph + SPLITTER + MIN_SUBJECT;
+        let min_before_author = min_left + if compact { 0. } else { SPLITTER + MIN_DATE };
+        let mut shown = *self;
+        let mut subject_width = 0.;
+        let mut description = |ui: &mut Ui<'_>| {
+            ui.resizable(&mut self.graph)
+                .min(min_graph)
+                .min_rest(MIN_SUBJECT)
+                .first(|ui| shown.graph = title(ui, "图谱"))
+                .second(|ui| {
+                    subject_width = title(ui, format_args!("提交说明   ({})", s.matches.len()));
+                });
+        };
+        let with_date = |ui: &mut Ui<'_>| {
+            if compact {
+                description(ui);
+            } else {
+                ui.resizable(&mut self.date)
+                    .size_second()
+                    .min(MIN_DATE)
+                    .min_rest(min_left)
+                    .first(description)
+                    .second(|ui| shown.date = title(ui, "日期"));
+            }
+        };
+        ui.container(Style::row().overflow_hidden())
+            .w_fill()
+            .h(26)
+            .text_color(MUTED)
+            .text_size(12)
+            .children(|ui| {
+                ui.resizable(&mut self.hash)
+                    .size_second()
+                    .min(72)
+                    .min_rest(min_before_author + SPLITTER + MIN_AUTHOR)
+                    .first(|ui| {
+                        ui.resizable(&mut self.author)
+                            .size_second()
+                            .min(MIN_AUTHOR)
+                            .min_rest(min_before_author)
+                            .first(with_date)
+                            .second(|ui| shown.author = title(ui, "作者"));
+                    })
+                    .second(|ui| shown.hash = title(ui, "提交"));
+            });
+        (shown, subject_width)
+    }
+}
 
 fn ink(i: usize) -> Color {
     [
@@ -20,7 +108,7 @@ fn graph(
     head: bool,
     width: f32,
 ) {
-    ui.canvas(width, 25).paint(|p| {
+    ui.canvas(width, 25).pointer_events_none().paint(|p| {
         let color = |c| if chosen { WHITE } else { ink(c) };
         let x = |i: usize| 18. + i.min(VISIBLE - 1) as f32 * 16.;
         let point = if let Some(c) = commit {
@@ -72,6 +160,7 @@ fn reference(ui: &mut Ui<'_>, r: &git::Reference, head: &git::Head, compact: boo
         .rounded(3)
         .bg(WHITE.mix(color, 0.11))
         .text_color(color)
+        .font_normal()
         .children(|ui| {
             ui.icon(icon).size(13);
             let long = r.name.chars().count() > if compact { 10 } else { 20 };
@@ -81,7 +170,22 @@ fn reference(ui: &mut Ui<'_>, r: &git::Reference, head: &git::Head, compact: boo
                 .when(long, |t| t.w(if compact { 72 } else { 145 }).truncate());
         });
 }
-pub fn show(ui: &mut Ui<'_>, s: &mut State) {
+fn subject(ui: &mut Ui<'_>, repo: &Repo, c: &Commit, compact: bool) {
+    ui.container(Style::row().fill().overflow_hidden())
+        .children(|ui| {
+            let max = if compact { 1 } else { 2 };
+            for &i in c.labels.iter().take(max) {
+                reference(ui, &repo.refs[i], repo.current(), compact);
+            }
+            if c.labels.len() > max {
+                ui.text(format_args!("+{}  ", c.labels.len() - max))
+                    .text_size(11);
+            }
+            ui.text(&c.subject).w_fill().truncate();
+        });
+}
+
+pub(super) fn show(ui: &mut Ui<'_>, s: &mut State, columns: &mut Columns) {
     let compact = ui.available_width() < 980.;
     ui.row()
         .w_fill()
@@ -157,28 +261,20 @@ pub fn show(ui: &mut Ui<'_>, s: &mut State) {
         });
     rule(ui);
     let filtered = !s.filter.is_empty();
-    let wip = usize::from(!filtered && s.repo.target().is_none());
-    let width = (s.max_column.min(VISIBLE - 1) * 16 + 37).max(64) as f32;
-    let width = if filtered { 64. } else { width };
-    ui.row()
-        .w_fill()
-        .h(26)
-        .text_color(MUTED)
-        .text_size(12)
-        .children(|ui| {
-            ui.text("    图谱").w(width);
-            ui.text(format_args!("提交说明   ({})", s.matches.len()))
-                .w_fill();
-            if !compact {
-                ui.text("日期").w(152);
-            }
-            ui.text("作者").w(107);
-            ui.text("提交").w(91);
-        });
+    let wip = usize::from(!filtered && s.repo.target().is_none() && s.repo.status.has_changes());
+    let (columns, subject_width) = columns.header(ui, s, compact);
+    let compact_labels = compact || subject_width < 440.;
     rule(ui);
     let count = s.matches.len() + wip;
     if count == 0 {
-        center(ui, "没有匹配的记录");
+        center(
+            ui,
+            if filtered {
+                "没有匹配的记录"
+            } else {
+                "暂无提交记录"
+            },
+        );
         return;
     }
     let mut selected = None;
@@ -186,45 +282,39 @@ pub fn show(ui: &mut Ui<'_>, s: &mut State) {
         let row = n.checked_sub(wip).map(|i| s.matches[i]);
         let c = row.map(|i| &s.repo.log[i]);
         let active = s.commit == row;
+        let head = s.repo.current();
+        let current = c.is_some_and(|c| c.oid == head.oid);
         let fg = if active { WHITE } else { MUTED };
         let (_, r) = ui
-            .row()
+            .container(Style::row().overflow_hidden())
             .fill()
+            .gap(SPLITTER)
             .bg(if active { SELECT } else { WHITE })
             .when(!active, |r| r.hover(|t| t.bg(HOVER)))
+            .when(current, |r| r.font_bold())
             .text_color(if active { WHITE } else { INK })
             .children_with_response(|ui| {
-                graph(
-                    ui,
-                    c,
-                    active,
-                    filtered,
-                    !s.repo.current().oid.is_empty(),
-                    width,
-                );
+                graph(ui, c, active, filtered, !head.oid.is_empty(), columns.graph);
                 if let Some(c) = c {
-                    let max = if compact { 1 } else { 2 };
-                    for &i in c.labels.iter().take(max) {
-                        reference(ui, &s.repo.refs[i], s.repo.current(), compact);
-                    }
-                    if c.labels.len() > max {
-                        ui.text(format_args!("+{}  ", c.labels.len() - max))
-                            .text_size(11);
-                    }
-                    ui.text(&c.subject).w_fill().truncate();
+                    subject(ui, &s.repo, c, compact_labels);
                     if !compact {
-                        ui.text(&c.date).w(152).text_color(fg).tabular_nums(true);
+                        ui.text(&c.date)
+                            .w(columns.date)
+                            .text_color(fg)
+                            .tabular_nums(true)
+                            .truncate();
                     }
-                    ui.text(&c.author).w(107).text_color(fg).truncate();
-                    ui.text(git::short(&c.oid)).w(91).text_color(fg).mono();
+                    ui.text(&c.author)
+                        .w(columns.author)
+                        .text_color(fg)
+                        .truncate();
+                    ui.text(git::short(&c.oid))
+                        .w(columns.hash)
+                        .text_color(fg)
+                        .mono()
+                        .truncate();
                 } else {
-                    let clean = s.repo.status.work.is_empty() && s.repo.status.staged.is_empty();
-                    ui.text(if clean {
-                        "工作区干净"
-                    } else {
-                        "未提交的更改"
-                    })
-                    .w_fill();
+                    ui.text("未提交的更改").w_fill();
                 }
             });
         if r.clicked() {
@@ -240,10 +330,7 @@ pub fn show(ui: &mut Ui<'_>, s: &mut State) {
                     .icon(I::GitBranch)
                     .clicked()
                 {
-                    s.forms.branch_base = Some(c.oid.clone());
-                    s.create = true;
-                    s.branch.clear();
-                    ui.open_dialog("branch");
+                    s.forms.open_branch(ui, Some(&c.oid), None);
                 }
                 ui.menu_separator();
                 if ui.menu_item("复制完整提交 ID").icon(I::Copy).clicked() {

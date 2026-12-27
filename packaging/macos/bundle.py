@@ -17,7 +17,7 @@ def assemble(app, target, metadata):
         "@BUILD@", os.environ.get("GITHUB_RUN_NUMBER", "1")
     ).replace("@MINIMUM@", os.environ["MACOSX_DEPLOYMENT_TARGET"])
     contents = app / "Contents"
-    binary = contents / "MacOS" / "GitTools"
+    binary = contents / "MacOS" / "SmallGit"
     resources = contents / "Resources"
     notices = resources / "licenses"
     binary.parent.mkdir(parents=True)
@@ -27,7 +27,7 @@ def assemble(app, target, metadata):
     binary.chmod(0o755)
     (contents / "Info.plist").write_bytes(plistlib.dumps(plistlib.loads(plist.encode())))
     # Preserve relative links in the bundled README and user guide.
-    for path in ("README.md", "LICENSE", "assets/gittools.png", "docs/usage.md"):
+    for path in ("README.md", "LICENSE", "assets/smallgit.png", "docs/usage.md"):
         destination = resources / path
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, destination)

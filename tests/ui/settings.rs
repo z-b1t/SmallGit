@@ -93,7 +93,7 @@ fn preferences_on_home_and_in_repo_apply_cancel_and_restart() {
 
 #[test]
 fn settings_navigation_and_actions_stay_in_place_on_resize_and_scroll() {
-    use gittools::settings::{Compare, Editor, Terminal};
+    use smallgit::settings::{Compare, Editor, Terminal};
     let (tmp, g) = fixture();
     let exe = tmp
         .0
@@ -286,12 +286,12 @@ fn external_comparison_uses_selected_versions_and_conflicts_pass_separate_argume
     ])
     .unwrap();
     assert!(g.read(&["merge", "--no-edit", "feature"]).is_err());
-    let conflict = g.status().unwrap().work[0].clone();
+    let conflict = g.status().unwrap();
     let v = Arc::make_mut(&mut g.settings);
     v.conflict_path = "test.exe".into();
     v.conflict_args = "--wait\n{base}\n{local}\n{remote}\n--output={merged}".into();
     let dir = tempfile::tempdir().unwrap();
-    let command = external::conflict(&g, &conflict, &dir).unwrap();
+    let command = external::conflict(&g, &conflict, path, &dir).unwrap();
     let args: Vec<_> = command.get_args().collect();
     assert_eq!(args.len(), 5);
     assert_eq!(args[0], "--wait");
@@ -304,7 +304,7 @@ fn external_comparison_uses_selected_versions_and_conflicts_pass_separate_argume
     );
     assert_eq!(g.status().unwrap().conflicts, 1);
     let config = Arc::make_mut(&mut g.settings);
-    config.terminal = gittools::settings::Terminal::Custom;
+    config.terminal = smallgit::settings::Terminal::Custom;
     config.terminal_path = "My Terminal.exe".into();
     assert_eq!(
         external::terminal(&g).unwrap().get_program(),

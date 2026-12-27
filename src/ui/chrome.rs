@@ -90,12 +90,15 @@ enum Tool {
     Stash,
     Apply,
     Discard,
+    Repository,
     Commit,
     Remote(Network),
     Branch,
     Refresh,
     Folder,
     Editor,
+    #[cfg(not(target_os = "macos"))]
+    GitBash,
     Terminal,
     Work,
     History,
@@ -115,7 +118,7 @@ fn run(ui: &mut Ui<'_>, s: &mut State, tool: Tool) {
             s.forms.merge_mode = s.settings.merge;
             ui.open_dialog("merge");
         }
-        Tool::Stash => ui.open_dialog("stash"),
+        Tool::Stash => dialogs::open_stash(ui, s),
         Tool::Apply => {
             s.forms.stash_oid = s
                 .repo
@@ -126,15 +129,8 @@ fn run(ui: &mut Ui<'_>, s: &mut State, tool: Tool) {
                 .unwrap_or_default();
             ui.open_dialog("apply");
         }
-        Tool::Discard => {
-            if let Some((Source::Work, _)) = s.selected
-                && let Some(f) = s.selected_file().filter(|f| f.can_discard())
-            {
-                s.request(Job::Inspect(f.clone()));
-            } else {
-                ui.toast("请在未暂存列表中选择已跟踪的修改或删除文件。");
-            }
-        }
+        Tool::Discard => dialogs::open_discard(ui, s),
+        Tool::Repository => s.request(Job::Repository),
         Tool::About => ui.open_dialog("about"),
         Tool::Close => s.close_tab = true,
         Tool::Copy => ui.copy_text(s.repo.root.display()),
@@ -146,50 +142,14 @@ fn run(ui: &mut Ui<'_>, s: &mut State, tool: Tool) {
             s.editor.focus = matches!(tool, Tool::Commit);
         }
         Tool::History => s.files_only = false,
-        Tool::Branch => {
-            s.forms.branch_base = None;
-            s.branch.clear();
-            s.create = true;
-            ui.open_dialog("branch");
-        }
-        Tool::Remote(kind) => {
-            s.network = kind;
-            let upstream = &s.repo.status.upstream;
-            let default = s.repo.remotes.iter().find_map(|r| {
-                upstream
-                    .strip_prefix(&format!("{r}/"))
-                    .map(|name| (r.clone(), name.to_owned()))
-            });
-            (s.remote, s.destination) = default.unwrap_or_else(|| {
-                (
-                    s.repo
-                        .remotes
-                        .iter()
-                        .find(|r| *r == "origin")
-                        .or(s.repo.remotes.first())
-                        .cloned()
-                        .unwrap_or_default(),
-                    s.repo.current().branch.clone(),
-                )
-            });
-            ui.open_dialog("network");
-        }
+        Tool::Branch => s.forms.open_branch(ui, None, None),
+        Tool::Remote(kind) => dialogs::open_network(ui, s, kind),
         Tool::Refresh => s.refresh(),
         Tool::Editor => external::open(ui, s, external::Open::Editor(None)),
+        #[cfg(not(target_os = "macos"))]
+        Tool::GitBash => external::open(ui, s, external::Open::GitBash),
         Tool::Terminal => external::open(ui, s, external::Open::Terminal),
-        Tool::Folder => {
-            #[cfg(windows)]
-            let cmd = std::process::Command::new("explorer.exe");
-            #[cfg(target_os = "macos")]
-            let cmd = std::process::Command::new("/usr/bin/open");
-            #[cfg(not(any(windows, target_os = "macos")))]
-            let cmd = std::process::Command::new("xdg-open");
-            let mut cmd = cmd;
-            if let Err(e) = cmd.arg(&s.repo.root).spawn() {
-                s.error = e.to_string();
-                ui.open_dialog("error");
-            }
-        }
+        Tool::Folder => external::open(ui, s, external::Open::Folder),
     }
 }
 fn menu(ui: &mut Ui<'_>, s: &mut State, title: &str, items: &[(&str, Tool)]) {
@@ -265,6 +225,7 @@ fn menus(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
                 ("复制仓库路径", Copy),
                 ("创建或切换分支…", Branch),
                 ("合并分支…", Merge),
+                ("仓库设置…", Repository),
             ],
         );
         menu(
@@ -278,10 +239,10 @@ fn menus(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
                 ("推送…", Remote(Push)),
                 ("贮藏更改…", Stash),
                 ("恢复贮藏…", Apply),
-                ("丢弃所选文件的修改…", Discard),
+                ("丢弃更改…", Discard),
             ],
         );
-        menu(ui, s, "帮助", &[("关于 GitTools", About)]);
+        menu(ui, s, "帮助", &[("关于 SmallGit", About)]);
         let (_, settings) = ui
             .row()
             .px(9)
@@ -322,7 +283,7 @@ pub fn toolbar(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
     }
     let toolbar = ui.row().h(TOOLBAR_HEIGHT).px(10).w_fill().bg(PANEL);
     toolbar.disabled(s.locked()).children(|ui| {
-        for (icon, name, tool) in [
+        let tools = [
             (I::Commit, "提交", Commit),
             (I::ArrowDown, "拉取", Remote(Pull)),
             (I::ArrowUp, "推送", Remote(Push)),
@@ -331,12 +292,20 @@ pub fn toolbar(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
             (I::GitMerge, "合并", Merge),
             (I::Archive, "贮藏", Stash),
             (I::Undo, "丢弃", Discard),
+            (I::Settings, "仓库设置", Repository),
             (I::Refresh, "刷新", Refresh),
+            #[cfg(not(target_os = "macos"))]
+            (I::Terminal, "Git 命令行", GitBash),
+            #[cfg(target_os = "macos")]
+            (I::Terminal, "Git 命令行", Terminal),
             (I::FolderOpen, "文件夹", Folder),
             (I::FolderPlus, "克隆", CloneRepo),
             (I::PlusCircle, "打开仓库", Open),
-        ] {
-            if matches!(tool, Refresh) {
+        ];
+        // Leave room for the two dividers and the toolbar padding at minimum width.
+        let width = ((ui.window_size().0 - 50.) / tools.len() as f32).min(66.);
+        for (icon, name, tool) in tools {
+            if matches!(tool, Repository) {
                 ui.spacer();
             }
             if matches!(tool, Remote(Pull) | Branch) {
@@ -344,26 +313,34 @@ pub fn toolbar(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
             }
             let (_, btn) = ui
                 .column()
-                .w(66)
+                .w(width)
                 .h(53)
                 .gap(3)
                 .center()
                 .rounded(4)
                 .hover(|r| r.bg(HOVER))
                 .children_with_response(|ui| {
-                    let count = s.repo.status.work.len() + s.repo.status.staged.len();
-                    if matches!(tool, Commit) && count != 0 {
+                    let (count, badge, glyph) = match tool {
+                        Commit => (
+                            s.repo.status.work.len() + s.repo.status.staged.len(),
+                            HEADER,
+                            I::PlusCircle,
+                        ),
+                        Remote(Pull) => (s.repo.status.behind, Color::hex(0xd62839), icon),
+                        _ => (0, HEADER, icon),
+                    };
+                    if count != 0 {
                         ui.row().h(21).gap(2).children(|ui| {
-                            ui.icon(I::PlusCircle).size(19).text_color(BLUE);
+                            ui.icon(glyph).size(19).text_color(BLUE);
                             ui.row()
                                 .h(15)
                                 .px(4)
                                 .self_start()
-                                .rounded(5)
-                                .bg(HEADER)
+                                .rounded(8)
+                                .bg(badge)
                                 .center()
                                 .children(|ui| {
-                                    ui.text(if count > 99 {
+                                    ui.text(if count > 99 && matches!(tool, Commit) {
                                         "99+".into()
                                     } else {
                                         count.to_string()
@@ -407,7 +384,7 @@ pub fn toolbar(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
             .children(|ui| {
                 ui.icon(I::GitMerge).size(16);
                 ui.text(if s.repo.status.conflicts > 0 {
-                    "正在合并，请在外部解决冲突并逐个暂存。"
+                    "正在合并，请右键冲突文件选择「解决冲突」。"
                 } else {
                     "合并尚未完成，请核对暂存区后提交。"
                 })
@@ -639,6 +616,56 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
                                     .text_color(if head || active { BLUE } else { INK });
                             });
                         ui.context_menu(&entry).children(|ui| {
+                            if k == 2 {
+                                let selected = s.repo.remote_branch(r);
+                                if ui
+                                    .menu_item(format_args!("检出 {}...", r.name))
+                                    .icon(I::GitBranch)
+                                    .clicked()
+                                {
+                                    checkout = Some(r.clone());
+                                }
+                                if ui
+                                    .menu_item(format_args!("拉取 {} 到当前分支", r.name))
+                                    .icon(I::ArrowDown)
+                                    .clicked()
+                                {
+                                    if let Some((remote, branch)) = selected {
+                                        s.forms.pull_from(ui, remote, branch, s.settings.pull);
+                                    } else {
+                                        ui.toast("无法确认对应的远程仓库，请检查远程名称。")
+                                            .danger();
+                                    }
+                                }
+                                ui.menu_separator();
+                                if ui.menu_item("与当前对比").icon(I::FileDiff).clicked() {
+                                    s.forms.compare(ui, &s.repo, r, &s.settings);
+                                }
+                                ui.menu_separator();
+                                if ui
+                                    .menu_item(format_args!("删除 {}", r.name))
+                                    .icon(I::Trash)
+                                    .danger()
+                                    .clicked()
+                                {
+                                    if let Some((remote, _)) = selected {
+                                        s.forms.confirm_remote_delete(ui, remote, r);
+                                    } else {
+                                        ui.toast("无法确认对应的远程仓库，已停止删除。").danger();
+                                    }
+                                }
+                                ui.menu_separator();
+                                let link = s.repo.pull_request_url(r);
+                                if ui
+                                    .menu_item("创建拉取请求...")
+                                    .disabled(link.is_none())
+                                    .clicked()
+                                    && let Some(url) = link
+                                {
+                                    composer::open_comparison(ui, &url);
+                                }
+                                ui.menu_separator();
+                            }
                             if ui.menu_item("查看历史").icon(I::History).clicked() {
                                 next = Some(r.key.clone());
                             }
@@ -646,10 +673,7 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
                                 && !head
                                 && ui.menu_item("切换到此分支…").icon(I::GitBranch).clicked()
                             {
-                                s.forms.branch_base = None;
-                                s.create = false;
-                                s.branch.clone_from(&r.name);
-                                ui.open_dialog("branch");
+                                s.forms.open_branch(ui, None, Some(&r.name));
                             }
                             if matches!(k, 0 | 2)
                                 && !head
@@ -784,7 +808,7 @@ pub fn footer(ui: &mut Ui<'_>, s: &State) {
                         .text_color(RED);
                 }
             } else {
-                ui.text("GitTools");
+                ui.text("SmallGit");
             }
             ui.spacer();
             if let Some(label) = s.busy_label() {

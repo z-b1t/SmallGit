@@ -28,7 +28,11 @@ pub(in crate::ui) fn terminal(git: &Git) -> git::Result<Command> {
     let mut cmd = match v.terminal {
         Terminal::MacTerminal => application("Terminal"),
         Terminal::Custom if is_app(Path::new(&v.terminal_path)) => application(&v.terminal_path),
-        Terminal::Custom => return Ok(Command::new(&v.terminal_path)),
+        Terminal::Custom => {
+            let mut cmd = Command::new(&v.terminal_path);
+            cmd.current_dir(&git.root);
+            return Ok(cmd);
+        }
     };
     cmd.arg(&git.root);
     Ok(cmd)

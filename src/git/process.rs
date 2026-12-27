@@ -22,6 +22,7 @@ pub struct Git {
     pub root: PathBuf,
     pub settings: Arc<crate::settings::Settings>,
     pub cancel: Arc<AtomicBool>,
+    pub local_only: bool,
 }
 
 #[cfg(windows)]
@@ -121,6 +122,7 @@ impl Git {
             root,
             settings,
             cancel: Arc::default(),
+            local_only: false,
         }
     }
     pub fn read(&self, args: &[&str]) -> Result<Vec<u8>> {
@@ -217,6 +219,11 @@ impl Git {
         let mut cmd = Command::new(self.settings.git_program());
         #[cfg(target_os = "macos")]
         let mut cmd = self.command()?;
+        if self.local_only {
+            // Partial clones can otherwise fetch missing objects during a diff.
+            cmd.env("GIT_NO_LAZY_FETCH", "1")
+                .env("GIT_ALLOW_PROTOCOL", "");
+        }
         if args.first() == Some(&"fetch") && args.contains(&"--no-write-fetch-head") {
             cmd.env("GCM_INTERACTIVE", "Never")
                 .env("GIT_ASKPASS", "")
@@ -226,7 +233,7 @@ impl Git {
             cmd.env("GIT_ALLOW_PROTOCOL", "https:ssh:file");
         }
         // stash push -u uses an internal :/ pathspec to clean up the files it saved.
-        // No stash operation accepts a user pathspec here.
+        // Selected stash paths are individually prefixed with :(literal).
         if args.first() != Some(&"stash") {
             cmd.arg("--literal-pathspecs");
         }
@@ -415,13 +422,13 @@ mod tests {
             "--nocapture",
         ])
         .creation_flags(0x08000000)
-        .env("GITTOOLS_TEST_PIPE", mode);
+        .env("SMALLGIT_TEST_PIPE", mode);
         cmd
     }
 
     #[test]
     fn inherited_pipe() {
-        match std::env::var("GITTOOLS_TEST_PIPE").as_deref() {
+        match std::env::var("SMALLGIT_TEST_PIPE").as_deref() {
             Ok("hold") => thread::sleep(Duration::from_secs(5)),
             Ok("parent") => {
                 // This child deliberately outlives its parent and inherits

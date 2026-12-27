@@ -1,14 +1,118 @@
 use super::*;
+mod branch;
+mod discard;
+mod network;
+mod repository;
+mod stash;
+pub use discard::open_discard;
+pub use network::open_network;
+pub use stash::open_stash;
+
+const EDGE: Color = Color::hex(0xb4bfcc);
+const SURFACE: Color = Color::hex(0xf0f2f5);
+
+// CPUI's standard dialog is a fixed-width, centered panel. Keep its modal input,
+// Escape and focus handling, and place the form directly below the toolbar.
+fn panel(ui: &mut Ui<'_>, key: &str, title: &str, width: f32, body: impl FnOnce(&mut Ui<'_>)) {
+    let (w, _) = ui.window_size();
+    let width = width.min(w - 28.);
+    let top = (MENU_HEIGHT + TAB_HEIGHT + TOOLBAR_HEIGHT) as f32 + 14.;
+    let base = ui.theme();
+    let shell = Theme {
+        surface: WHITE.alpha(0.),
+        border: WHITE.alpha(0.),
+        shadow: WHITE.alpha(0.),
+        scrim: Color::hex(0x101820).alpha(0.48),
+        motion: 0.,
+        spacing: 0.,
+        ..base
+    };
+    let controls = Theme {
+        spacing: 5.,
+        control_height: 26.,
+        control_height_sm: 23.,
+        border: EDGE,
+        font_size: 13.,
+        ..base.with_radius(2)
+    };
+    ui.with_theme(shell, |ui| {
+        ui.dialog(key).children(|ui| {
+            ui.with_theme(controls, |ui| {
+                ui.overlay(cpui::Place::At((w - width) * 0.5, top))
+                    .w(width)
+                    .p(9)
+                    .gap(7)
+                    .bg(SURFACE)
+                    .border(1, EDGE)
+                    .shadow_md()
+                    .children_with_response(|ui| {
+                        ui.row()
+                            .h(23)
+                            .w_fill()
+                            .center()
+                            .rounded(3)
+                            .bg(Color::hex(0x717d8b))
+                            .children(|ui| {
+                                ui.text(title)
+                                    .text_color(WHITE)
+                                    .font_bold()
+                                    .text_size(13)
+                                    .truncate();
+                            });
+                        body(ui);
+                    });
+            });
+        });
+    });
+}
+
+fn tabs(ui: &mut Ui<'_>, page: &mut usize, options: &[(I, &str)]) {
+    ui.row().w_fill().center().gap(1).children(|ui| {
+        for (index, &(icon, name)) in options.iter().enumerate() {
+            let active = index == *page;
+            ui.column()
+                .bg(if active { WHITE } else { SURFACE })
+                .gap(0)
+                .children(|ui| {
+                    if ui.button(name).icon(icon).ghost().clicked() {
+                        *page = index;
+                    }
+                    ui.row()
+                        .w_fill()
+                        .h(2)
+                        .bg(if active { BLUE } else { EDGE })
+                        .children(|_| {});
+                });
+        }
+    });
+}
+
+fn actions(ui: &mut Ui<'_>, key: &str, title: &str, blocked: bool) -> bool {
+    let go = ui.button(title).primary().w(90).disabled(blocked).clicked();
+    if ui.button("取消").outline().w(74).clicked() {
+        ui.close_dialog(key);
+    }
+    go
+}
+
+fn label(ui: &mut Ui<'_>, text: &str, width: u32) {
+    ui.text(text).w(width).text_align(cpui::Align::End);
+}
 
 #[derive(Default)]
 pub struct Forms {
+    branch: branch::Form,
+    network: Option<network::Dialog>,
+    pub repository: Option<repository::Form>,
+    pub batch: Option<discard::Form>,
     pub branch_base: Option<String>,
     pub merge: String,
     pub merge_mode: git::MergeMode,
     pub stash_oid: String,
     pub discard: Option<git::DiscardPlan>,
+    pub conflict: Option<Box<git::ConflictPlan>>,
     pub stash_message: String,
-    untracked: bool,
+    stash: stash::Form,
     restore_index: bool,
     url: String,
     parent: String,
@@ -42,15 +146,7 @@ pub fn show(ui: &mut Ui<'_>, s: &mut State) {
         });
     clone_repo(ui, s);
     operations(ui, s);
-    ui.dialog("error").title("操作未完成").children(|ui| {
-        ui.text(&s.error).text_color(RED).selectable().w_fill();
-        ui.row().w_fill().justify_end().children(|ui| {
-            if ui.button("关闭").outline().clicked() {
-                ui.close_dialog("error");
-            }
-        });
-    });
-    ui.dialog("about").title("GitTools").children(|ui| {
+    ui.dialog("about").title("SmallGit").children(|ui| {
         ui.text(concat!("本地 Git 客户端  ·  ", env!("CARGO_PKG_VERSION")))
             .font_semibold();
         ui.text("使用系统 Git 读取和写入仓库。右键点击分支、提交或文件可查看相关操作。")
@@ -72,154 +168,75 @@ pub fn show(ui: &mut Ui<'_>, s: &mut State) {
         }
     });
     composer::dialogs(ui, s);
-    ui.dialog("branch").title("本地分支").children(|ui| {
-        branch_line(ui, s.repo.current(), "当前位置  ·  ", "");
-        if let Some(oid) = &s.forms.branch_base {
-            ui.text(format_args!("从提交 {} 创建新分支并切换", git::short(oid)))
-                .text_color(BLUE);
-        } else if ui.checkbox(&mut s.create, "创建新分支并切换").changed() {
-            s.branch.clear();
-        }
-        if s.create {
-            ui.text_input(&mut s.branch)
-                .placeholder("例如 feature/inventory")
-                .w_fill();
-        } else {
-            let choices: Vec<_> = s
-                .repo
-                .refs
-                .iter()
-                .filter(|r| r.group == 0 && r.name != s.repo.current().branch)
-                .map(|r| (r.name.clone(), r.name.as_str()))
-                .collect();
-            if choices.is_empty() {
-                ui.text("暂无其他本地分支。").muted();
-            } else {
-                ui.combobox(&mut s.branch, &choices)
-                    .placeholder("选择要切换到的分支")
-                    .w_fill();
+    branch::show(ui, s);
+    network::show(ui, s);
+    repository::show(ui, s);
+    discard::show(ui, s);
+    ui.dialog("error").title("操作未完成").children(|ui| {
+        ui.text(&s.error).text_color(RED).selectable().w_fill();
+        ui.row().w_fill().justify_end().children(|ui| {
+            if ui.button("关闭").outline().clicked() {
+                ui.close_dialog("error");
             }
-        }
-        if !s.repo.status.work.is_empty() || !s.repo.status.staged.is_empty() {
-            ui.text("存在本地更改。Git 会保留能带到目标分支的更改，发生覆盖风险时停止。")
-                .w_fill()
-                .text_color(MUTED);
-        }
-        if s.repo.current().oid.is_empty() {
-            ui.text("请先完成首次提交。").muted();
-        }
-        if buttons(
-            ui,
-            "branch",
-            if s.create {
-                "创建并切换"
-            } else {
-                "切换分支"
-            },
-            s.locked() || s.branch.trim().is_empty() || s.repo.current().oid.is_empty(),
-        ) {
-            let branch = s.branch.trim().to_owned();
-            let action = if let Some(oid) = s.forms.branch_base.clone() {
-                Action::BranchAt { branch, oid }
-            } else {
-                Action::Switch {
-                    branch,
-                    create: s.create,
-                }
-            };
-            s.request(Job::Write(action));
+        });
+    });
+    conflicts(ui, s);
+}
+
+fn conflicts(ui: &mut Ui<'_>, s: &mut State) {
+    use git::ConflictOp::*;
+    ui.dialog("resolved").title("已解决的冲突").children(|ui| {
+        let status = s.repo.status.clone();
+        let paths: Vec<_> = status.resolved.keys().collect();
+        ui.text("以下文件仍有 Git 冲突记录，包含与 HEAD 相同的解决结果。")
+            .w_fill();
+        ui.list(paths.len())
+            .fill()
+            .h((paths.len().min(8) * 30) as u32)
+            .row_height(30)
+            .show(|ui, i| {
+                ui.row().fill().gap(8).children(|ui| {
+                    ui.text(paths[i]).w_fill().truncate().selectable();
+                    if ui.button(Unresolve.label()).small().outline().clicked() {
+                        ui.close_dialog("resolved");
+                        s.request(Job::InspectConflict(
+                            status.clone(),
+                            paths[i].clone(),
+                            Unresolve,
+                        ));
+                    }
+                });
+            });
+        if ui.button("关闭").outline().clicked() {
+            ui.close_dialog("resolved");
         }
     });
-    ui.dialog("network")
-        .title(format_args!("{}远程更改", s.network.label()))
-        .children(|ui| {
-            if s.repo.remotes.is_empty() {
-                ui.text("当前仓库尚未设置远程地址。请先在 Git 中添加远程仓库。")
-                    .w_fill();
-                if ui.button("关闭").outline().clicked() {
-                    ui.close_dialog("network");
-                }
-                return;
+    if let Some(plan) = &s.forms.conflict {
+        let go = ui.dialog("conflict").title(plan.op().label()).children(|ui| {
+            ui.text(plan.path()).w_fill().selectable().font_medium();
+            if s.repo.current().rebasing {
+                ui.text("正在变基。「我的版本」是变基目标及已重放的提交，「他人版本」是当前正在重放的提交。").text_color(RED).w_fill();
             }
-            let choices: Vec<_> = s
-                .repo
-                .remotes
-                .iter()
-                .map(|r| (r.clone(), r.as_str()))
-                .collect();
-            ui.text("远程仓库").muted();
-            ui.select(&mut s.remote, &choices).w_fill();
-            let mut blocked = s.locked();
-            if s.network != Network::Fetch {
-                ui.text("远程分支").muted();
-                ui.text_input(&mut s.destination)
-                    .w_fill()
-                    .placeholder("远程分支名");
-                let dst = format!("{}/{}", s.remote, s.destination);
-                if s.network == Network::Push {
-                    branch_line(ui, s.repo.current(), "", format_args!("   →   {dst}"));
-                    ui.text(if s.repo.status.upstream.is_empty() {
-                        "首次推送会设置上游分支，不使用强制推送。"
-                    } else {
-                        "普通推送，远程分支已分叉时停止。"
-                    })
-                    .w_fill()
-                    .muted();
-                } else {
-                    branch_line(ui, s.repo.current(), format_args!("{dst}   →   "), "");
-                    if !s.repo.status.clean() {
-                        ui.text("请先处理本地更改或完成合并，再执行拉取。")
-                            .text_color(RED)
-                            .w_fill();
-                        blocked = true;
-                    } else {
-                        ui.text(match s.settings.pull {
-                            git::PullMode::FastForwardOnly => "仅允许快进拉取，分支已分叉时停止。",
-                            git::PullMode::Merge => "合并拉取。分叉时创建合并提交，可能产生冲突。",
-                            git::PullMode::Rebase => "变基拉取。将重新应用本地提交，可能改变提交 ID。冲突后请在终端继续或中止变基。",
-                        })
-                            .w_fill()
-                            .muted();
-                    }
-                }
-                if s.repo.current().branch.is_empty() || s.repo.current().oid.is_empty() {
-                    ui.text("需要一个有提交的本地分支。").text_color(RED);
-                    blocked = true;
-                }
-                blocked |= s.destination.trim().is_empty();
-            } else {
-                ui.text("更新远程跟踪引用，保留当前工作区。")
-                    .w_fill()
-                    .muted();
-            }
-            if buttons(ui, "network", s.network.label(), blocked) {
-                s.request(Job::Write(Action::Remote {
-                    kind: s.network,
-                    remote: s.remote.clone(),
-                    branch: s.destination.trim().into(),
-                }));
-            }
+            let (impact, button) = match plan.op() {
+                Ours | Theirs if plan.deletes() => ("选择的一方已删除此文件。将删除工作区文件并暂存删除结果。", "删除并暂存"),
+                Ours | Theirs => ("将用所选版本覆盖工作区文件并暂存。当前手工修改会丢失。", "覆盖并暂存"),
+                Remerge => ("将覆盖工作区文件，重新生成冲突内容。当前手工修改会丢失，文件仍标记为未解决。", "确认重新合并"),
+                Resolve if plan.deletes() => ("工作区文件已删除。将按删除结果解决冲突并暂存。", "确认暂存删除"),
+                Resolve => ("请确认已处理所有冲突标记。将暂存此文件当前的内容。", "已解决并暂存"),
+                Unresolve => ("将恢复原来的未合并索引，保留工作区当前内容。仅在暂存区的解决结果会丢失，请先备份。", "恢复冲突"),
+            };
+            ui.text(impact).w_fill();
+            buttons(ui, "conflict", button, s.locked())
         });
-    ui.dialog("conflict")
-        .title("标记冲突已解决")
-        .children(|ui| {
-            if let Some(file) = s.selected_file().cloned() {
-                ui.text(file.label()).w_fill().font_medium();
-                ui.text("请确认已在外部编辑器中解决冲突。继续将暂存此文件当前的内容。")
-                    .w_fill();
-                if buttons(
-                    ui,
-                    "conflict",
-                    "已解决并暂存",
-                    file.code != 'U' || s.locked(),
-                ) {
-                    s.request(Job::Write(Action::Stage {
-                        file: Some(file),
-                        add: true,
-                    }));
-                }
-            }
-        });
+        if go == Some(true)
+            && let Some(plan) = s.forms.conflict.take()
+        {
+            s.request(Job::Write(Action::Conflict(plan)));
+        }
+        if !ui.is_dialog_open("conflict") {
+            s.forms.conflict = None;
+        }
+    }
 }
 
 fn directory_name(url: &str) -> &str {
@@ -390,39 +407,7 @@ fn operations(ui: &mut Ui<'_>, s: &mut State) {
             }
         }
     });
-    ui.dialog("stash").title("贮藏更改").children(|ui| {
-        let status = &s.repo.status;
-        let count = status.work.iter().filter(|f| f.code == '?').count();
-        branch_line(
-            ui,
-            &status.head,
-            "",
-            format_args!(
-                "   ·   已暂存 {}   ·   未暂存 {}",
-                status.staged.len(),
-                status.work.len()
-            ),
-        );
-        ui.text_input(&mut s.forms.stash_message)
-            .autofocus()
-            .w_fill()
-            .placeholder("贮藏说明（可选）");
-        ui.checkbox(
-            &mut s.forms.untracked,
-            format_args!("包含未跟踪文件（{count}）"),
-        );
-        let blocker = status.stash_blocker(s.forms.untracked);
-        ui.text(blocker.unwrap_or("贮藏后会从工作区移走这些更改。可在左侧贮藏列表中右键恢复。"))
-            .w_fill()
-            .muted();
-        if buttons(ui, "stash", "贮藏", blocker.is_some() || s.locked()) {
-            s.open[3] = true;
-            s.request(Job::Write(Action::Stash {
-                message: s.forms.stash_message.clone(),
-                untracked: s.forms.untracked,
-            }));
-        }
-    });
+    stash::show(ui, s);
     ui.dialog("apply").title("恢复贮藏").children(|ui| {
         let choices: Vec<_> = s
             .repo

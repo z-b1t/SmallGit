@@ -1,5 +1,6 @@
-use super::{Git, Result, blob::preview::Hints};
+use super::{Git, Result, Stages, blob::preview::Hints};
 use std::{
+    collections::BTreeMap,
     io::{BufRead, BufReader, Read},
     sync::Arc,
 };
@@ -60,6 +61,8 @@ pub struct Status {
     pub staged: Vec<File>,
     pub work: Vec<File>,
     pub conflicts: usize,
+    pub unmerged: BTreeMap<String, Stages>,
+    pub resolved: BTreeMap<String, Stages>,
     pub changes: usize,
     pub untracked: usize,
     // Include index object IDs, not just names, in the commit preflight check.
@@ -181,6 +184,7 @@ fn parse(
             }
             if kind == b'u' {
                 s.conflicts += 1;
+                s.unmerged.insert(path.into(), Stages::porcelain(&fields));
                 s.work.push(File {
                     code: 'U',
                     path: path.into(),
@@ -254,6 +258,11 @@ impl Git {
     pub(super) fn status_with_budget(&self, budget: usize) -> Result<Status> {
         let mut status = self.scan_status(budget, false)?;
         self.read_markers(&mut status.head)?;
+        // Git can retain resolve-undo even after the merge commit. Never
+        // present that stale record as a conflict on an ordinary file.
+        if status.head.merge.is_some() || status.head.rebasing {
+            self.read_resolutions(&mut status, budget)?;
+        }
         Ok(status)
     }
 
@@ -273,6 +282,7 @@ impl Git {
                 "status",
                 "--porcelain=v2",
                 "--branch",
+                "--ahead-behind",
                 "--untracked-files=all",
                 "--renames",
                 "-z",

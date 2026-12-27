@@ -160,11 +160,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     if let Some(mode) = args.next() {
         if mode != "--snapshot" && mode != "--history" {
-            return Err("用法: gittools-preview [--snapshot|--history 输出.png]".into());
+            return Err("用法: smallgit-preview [--snapshot|--history 输出.png]".into());
         }
         return snapshot(&args.next().ok_or("请指定输出文件名")?, mode == "--history");
     }
-    let options = Options::new("GitTools  ·  TapTap  ·  界面预览")
+    let options = Options::new("SmallGit  ·  TapTap  ·  界面预览")
         .theme(theme())
         .size(1390, 860)
         .min_size(960, 620);

@@ -196,7 +196,7 @@ impl Git {
     pub fn patch(&self, src: &Source, file: &File) -> Result<Patch> {
         if file.code == 'U' {
             return Ok(Patch::note(
-                "文件存在合并冲突。请在外部编辑器中解决后刷新并暂存。",
+                "文件存在合并冲突。右键选择「解决冲突」，或手工处理后点击 + 标记已解决。",
             ));
         }
         let untracked = matches!(src, Source::Work) && file.code == '?';

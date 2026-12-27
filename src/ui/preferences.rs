@@ -1,6 +1,6 @@
 use super::*;
 use git::{Identity, MergeMode, PullMode};
-use gittools::settings::{Compare, Editor, Terminal};
+use smallgit::settings::{Compare, Editor, Terminal};
 use std::{path::Path, sync::mpsc, thread};
 
 pub const MERGE: [(MergeMode, &str); 3] = [
@@ -937,9 +937,10 @@ fn tools(ui: &mut Ui<'_>, v: &mut Settings) {
             ui,
             "编辑器和终端可选 .app。比较和冲突工具请选择等待文件关闭后再退出的命令行程序。",
         );
+        #[cfg(not(target_os = "macos"))]
         hint(
             ui,
-            "在「仓库」菜单打开编辑器或终端，右键文件可比较两个版本的副本。",
+            "「仓库 → 在终端中打开」使用默认终端。工具栏「Git 命令行」始终打开 Git Bash。",
         );
     });
     rule(ui);
@@ -971,6 +972,9 @@ fn tools(ui: &mut Ui<'_>, v: &mut Settings) {
                 }
             });
         });
-        hint(ui, "右键冲突文件启动。保存结果后，请核对并手动标记已解决。");
+        hint(
+            ui,
+            "右键冲突文件 → 解决冲突 → 打开外部合并工具。保存后请手动标记已解决。",
+        );
     });
 }

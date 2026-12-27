@@ -1,23 +1,31 @@
 mod actions;
 mod blob;
+mod conflict;
 pub use blob::EXTERNAL_BYTES;
+mod discard;
 mod identity;
 #[cfg(target_os = "macos")]
 mod macos;
+mod network;
 mod operations;
 mod patch;
 mod process;
+mod repository;
 mod status;
 
 use crate::graph;
 pub use crate::settings::{MergeMode, PullMode};
-pub use actions::{Action, CommitOptions, Network};
+pub use actions::{Action, CommitOptions, Network, StashScope};
+pub use conflict::{ConflictOp, ConflictPlan, Stages};
+pub use discard::DiscardBatch;
 pub use identity::Identity;
 #[cfg(target_os = "macos")]
 pub use macos::is_executable;
+pub use network::{PullOptions, PushBranch, RemoteUrl};
 pub use operations::DiscardPlan;
 pub use patch::{Hunk, HunkOp, Patch, Source};
 pub use process::{Git, Result};
+pub use repository::{RemoteEdit, RepositoryConfig};
 pub use status::{File, Head, Status, StatusSummary};
 use std::{collections::HashMap, path::PathBuf};
 
@@ -37,6 +45,11 @@ pub struct Reference {
     destination: Option<(String, String)>,
 }
 impl Reference {
+    pub fn destination(&self) -> Option<(&str, &str)> {
+        self.destination
+            .as_ref()
+            .map(|(remote, name)| (remote.as_str(), name.as_str()))
+    }
     pub fn is_current_branch(&self, head: &Head) -> bool {
         self.group == 0 && self.name == head.branch
     }
@@ -96,6 +109,7 @@ pub struct Repo {
     pub status: std::sync::Arc<Status>,
     pub refs: Vec<Reference>,
     pub remotes: Vec<String>,
+    pub urls: Vec<RemoteUrl>,
     pub log: Vec<Commit>,
     pub scope: Scope,
     pub more: bool,
@@ -110,7 +124,7 @@ struct Cursor {
 
 pub struct HistoryQuery {
     pub scope: Scope,
-    head: Head,
+    status: std::sync::Arc<Status>,
     refs: Vec<Reference>,
     cursor: Option<Cursor>,
 }
@@ -123,6 +137,18 @@ pub struct HistoryPage {
     pub append: bool,
 }
 impl Repo {
+    pub fn remote_branch<'a>(&'a self, target: &'a Reference) -> Option<(&'a RemoteUrl, &'a str)> {
+        network::remote_branch(&self.urls, target)
+    }
+
+    pub fn pull_request_url(&self, target: &Reference) -> Option<String> {
+        let (remote, branch) = self.remote_branch(target)?;
+        if remote.masked_fetch {
+            return None;
+        }
+        Git::github_comparison(&remote.fetch, branch)
+    }
+
     pub fn history_query(&self, scope: Scope) -> HistoryQuery {
         let cursor = if self.more
             && scope.count > self.scope.count
@@ -139,7 +165,7 @@ impl Repo {
         };
         HistoryQuery {
             scope,
-            head: self.current().clone(),
+            status: self.status.clone(),
             refs: self.refs.clone(),
             cursor,
         }
@@ -184,6 +210,16 @@ impl Repo {
 impl Git {
     fn comparison_url(&self, remote: &str, branch: &str) -> Option<String> {
         let url = self.text(&["remote", "get-url", "--push", remote]).ok()?;
+        Self::github_comparison(&url, branch)
+    }
+
+    fn github_comparison(url: &str, branch: &str) -> Option<String> {
+        if branch
+            .split('/')
+            .any(|part| matches!(part, "" | "." | ".."))
+        {
+            return None;
+        }
         let path = [
             "https://github.com/",
             "git@github.com:",
@@ -191,8 +227,8 @@ impl Git {
         ]
         .iter()
         .find_map(|prefix| url.strip_prefix(prefix))?
-        .trim_end_matches('/')
-        .trim_end_matches(".git");
+        .trim_end_matches('/');
+        let path = path.strip_suffix(".git").unwrap_or(path);
         if path.split('/').count() != 2
             || path.split('/').any(|p| matches!(p, "" | "." | ".."))
             || !path
@@ -305,13 +341,12 @@ impl Git {
         };
         let resolved = (!self.root.join(".git").is_dir()).then(root).transpose()?;
         let git = resolved.as_ref().unwrap_or(self);
-        let (repo, (status, recent_messages), refs, remotes, author) =
+        let (repo, (status, recent_messages), refs, urls, author) =
             std::thread::scope(|threads| {
                 let metadata = threads.spawn(|| git.metadata(budget));
                 let refs = threads.spawn(|| -> Result<_> {
                     let refs = git.refs()?;
-                    let remotes = git.text(&["remote"])?;
-                    Ok((refs, remotes.lines().map(str::to_owned).collect()))
+                    Ok((refs, git.remote_urls()?))
                 });
                 let repo = match &resolved {
                     Some(r) => r.clone(),
@@ -346,7 +381,8 @@ impl Git {
             root: repo.root.clone(),
             status: status.into(),
             refs,
-            remotes,
+            remotes: urls.iter().map(|url| url.name.clone()).collect(),
+            urls,
             log: Vec::new(),
             scope,
             more: false,
@@ -356,12 +392,10 @@ impl Git {
             let url = data
                 .push_target()
                 .map(|(remote, branch)| threads.spawn(|| repo.comparison_url(remote, branch)));
-            if budget == usize::MAX
-                && (!data.status.work.is_empty() || !data.status.staged.is_empty())
-            {
+            if budget == usize::MAX && data.status.has_changes() {
                 threads.spawn(|| repo.warm_previews(&data.status));
             }
-            let page = repo.history(&data.scope, data.current(), &data.refs, None)?;
+            let page = repo.history(&data.scope, &data.status, &data.refs, None)?;
             let comparison = url.and_then(|task| task.join().ok().flatten());
             Ok::<_, String>((page.ok_or("读取历史失败")?, comparison))
         })?;
@@ -395,26 +429,26 @@ impl Git {
     pub fn history_page(&self, query: HistoryQuery) -> Result<Option<HistoryPage>> {
         let HistoryQuery {
             scope,
-            head,
+            status,
             refs,
             cursor,
         } = query;
         if cursor.is_none() {
-            return self.history(&scope, &head, &refs, None);
+            return self.history(&scope, &status, &refs, None);
         }
         std::thread::scope(|threads| {
             // Check the HEAD identity, including detached HEAD, without
             // enumerating the working tree again for each log page.
             let current_head = threads.spawn(|| {
-                if head.oid.is_empty() {
+                if status.head.oid.is_empty() {
                     self.status().map(|s| s.head)
                 } else {
                     self.history_head()
                 }
             });
             let current_refs = threads.spawn(|| self.refs());
-            let page = self.history(&scope, &head, &refs, cursor);
-            if current_head.join().map_err(|_| "读取状态失败")?? != head
+            let page = self.history(&scope, &status, &refs, cursor);
+            if current_head.join().map_err(|_| "读取状态失败")?? != status.head
                 || current_refs.join().map_err(|_| "读取引用失败")?? != refs
             {
                 return Ok(None);
@@ -442,10 +476,11 @@ impl Git {
     fn history(
         &self,
         scope: &Scope,
-        head: &Head,
+        status: &Status,
         refs: &[Reference],
         cursor: Option<Cursor>,
     ) -> Result<Option<HistoryPage>> {
+        let head = &status.head;
         let target = scope
             .reference
             .as_ref()
@@ -545,9 +580,12 @@ impl Git {
             row.labels = labels.remove(row.oid.as_str()).unwrap_or_default();
         }
         let append = cursor.is_some();
-        let mut layout = cursor
-            .map(|c| c.layout)
-            .unwrap_or_else(|| graph::Layout::new(if target.is_none() { &head.oid } else { "" }));
+        // Only the worktree row needs a lane leading into HEAD from above.
+        let mut layout = match cursor {
+            Some(c) => c.layout,
+            None if target.is_none() && status.has_changes() => graph::Layout::new(&head.oid),
+            None => graph::Layout::default(),
+        };
         layout.extend(&mut log);
         Ok(Some(HistoryPage {
             scope: scope.clone(),

@@ -1,4 +1,4 @@
-name: GitTools Release
+name: SmallGit Release
 
 on:
   push:
@@ -52,7 +52,7 @@ jobs:
         run: ./scripts/package.ps1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          path: dist/GitTools-Windows-x64.zip
+          path: dist/SmallGit-Windows-x64.zip
           archive: false
           if-no-files-found: error
           retention-days: 30
@@ -71,33 +71,33 @@ jobs:
       - name: Download Windows ZIP
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: GitTools-Windows-x64.zip
+          name: SmallGit-Windows-x64.zip
           skip-decompress: true
       - name: Download macOS ZIP
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: GitTools-macOS-arm64.zip
+          name: SmallGit-macOS-arm64.zip
           skip-decompress: true
       - name: Verify both ZIP files and generate checksums
         shell: bash
         run: |
-          unzip -tq GitTools-Windows-x64.zip
-          unzip -tq GitTools-macOS-arm64.zip
+          unzip -tq SmallGit-Windows-x64.zip
+          unzip -tq SmallGit-macOS-arm64.zip
           python3 - <<'PY'
           import struct
           from zipfile import ZipFile
 
-          with ZipFile('GitTools-Windows-x64.zip') as archive:
-              exe = archive.read('GitTools.exe')
+          with ZipFile('SmallGit-Windows-x64.zip') as archive:
+              exe = archive.read('SmallGit.exe')
               offset, = struct.unpack_from('<I', exe, 60)
               if exe[:2] != b'MZ' or exe[offset:offset+6] != b'PE\0\0\x64\x86':
                   raise SystemExit('Expected an x64 Windows executable')
-          with ZipFile('GitTools-macOS-arm64.zip') as archive:
-              app = archive.getinfo('GitTools.app/Contents/MacOS/GitTools')
+          with ZipFile('SmallGit-macOS-arm64.zip') as archive:
+              app = archive.getinfo('SmallGit.app/Contents/MacOS/SmallGit')
               if not (app.external_attr >> 16) & 0o111 or archive.read(app)[:8] != bytes.fromhex('cffaedfe0c000001'):
                   raise SystemExit('Expected an executable arm64 Mach-O binary')
           PY
-          sha256sum GitTools-Windows-x64.zip GitTools-macOS-arm64.zip | tee SHA256SUMS.txt
+          sha256sum SmallGit-Windows-x64.zip SmallGit-macOS-arm64.zip | tee SHA256SUMS.txt
       - name: Publish the release with both packages
         env:
           GH_TOKEN: ${{ github.token }}
@@ -107,11 +107,13 @@ jobs:
           cat > notes.md <<'NOTES'
           ## 下载与安装
 
-          - **Windows x64** 下载 `GitTools-Windows-x64.zip`，解压后运行 `GitTools.exe`。需要安装 Git for Windows。
-          - **macOS 13+ · Apple Silicon** 下载 `GitTools-macOS-arm64.zip`，解压后将 `GitTools.app` 拖入“应用程序”。请先安装 Git。此 Mac 试用版使用临时签名，尚未经过 Apple 公证，系统可能拦截首次启动。
+          - **Windows x64** 下载 `SmallGit-Windows-x64.zip`，解压后运行 `SmallGit.exe`。需要安装 Git for Windows。
+          - **macOS 13+ · Apple Silicon** 下载 `SmallGit-macOS-arm64.zip`，解压后将 `SmallGit.app` 拖入“应用程序”。请先安装 Git。此 Mac 试用版使用临时签名，尚未经过 Apple 公证，系统可能拦截首次启动。
+
+          从 GitTools 升级时，SmallGit 会在首次启动时复制旧版设置、最近仓库和标签记录，保留原文件。已有的 SmallGit 配置不会被覆盖。
 
           两个安装包的 SHA-256 校验值见 `SHA256SUMS.txt`。
           NOTES
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "GitTools $GITHUB_REF_NAME" \
-            --notes-file notes.md GitTools-Windows-x64.zip GitTools-macOS-arm64.zip SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "SmallGit $GITHUB_REF_NAME" \
+            --notes-file notes.md SmallGit-Windows-x64.zip SmallGit-macOS-arm64.zip SHA256SUMS.txt
           gh release view "$GITHUB_REF_NAME" --json url,assets --jq '.url, (.assets[] | .name + " " + .digest)'

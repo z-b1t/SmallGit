@@ -140,6 +140,11 @@ fn filters(ui: &mut Ui<'_>, s: &mut State) {
                 }
             }
         });
+        if !s.repo.status.resolved.is_empty()
+            && ui.button("已解决的冲突").small().outline().clicked()
+        {
+            ui.open_dialog("resolved");
+        }
         ui.spacer();
         if ui
             .text_input(&mut s.editor.search)

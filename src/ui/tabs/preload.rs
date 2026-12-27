@@ -154,7 +154,13 @@ pub(super) fn estimate_bytes(repo: &Repo, patch: &Patch) -> usize {
         + spare_bytes(&status.staged)
         + spare_bytes(&repo.log)
         + spare_bytes(&patch.lines);
-    let index = status.index.capacity();
+    let index = status.index.capacity()
+        + status
+            .unmerged
+            .keys()
+            .chain(status.resolved.keys())
+            .map(|path| 512 + path.capacity())
+            .sum::<usize>();
     let refs = repo
         .refs
         .iter()

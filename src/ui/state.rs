@@ -26,6 +26,10 @@ pub enum Job {
     History(Box<git::HistoryQuery>, Focus),
     Clone(String, PathBuf),
     Inspect(File),
+    InspectConflict(Arc<git::Status>, String, git::ConflictOp),
+    InspectBatch(Arc<git::Status>, Vec<File>, bool),
+    DiscardDiff(File),
+    Repository,
     Write(Action),
     Files(Source),
     Diff(Source, File),
@@ -41,7 +45,9 @@ impl Job {
             Self::History(..) | Self::Load(_, _, Focus::Branch) => "读取历史",
             Self::Load(..) => "刷新仓库",
             Self::Clone(..) => "克隆仓库",
-            Self::Inspect(_) => "核对文件版本",
+            Self::Inspect(_) | Self::InspectConflict(..) | Self::InspectBatch(..) => "核对文件版本",
+            Self::DiscardDiff(_) => "读取差异",
+            Self::Repository => "读取仓库设置",
             Self::Write(a) => a.label(),
             Self::Files(_) => "读取文件",
             Self::Diff(..) => "读取差异",
@@ -61,6 +67,9 @@ impl Job {
                 )
                 | Self::History(_, Focus::Keep)
                 | Self::Inspect(_)
+                | Self::InspectConflict(..)
+                | Self::InspectBatch(..)
+                | Self::Repository
                 | Self::Clone(..)
         )
     }
@@ -78,6 +87,10 @@ enum Outcome {
     Loaded(Box<Repo>, Focus),
     History(Box<git::HistoryPage>, Focus),
     Confirm(git::DiscardPlan),
+    Conflict(Box<git::ConflictPlan>),
+    Batch(Box<git::DiscardBatch>),
+    DiscardDiff(Patch),
+    Repository(Box<git::RepositoryConfig>),
     Changed(Action),
     LocalStatus(&'static str, Box<git::Status>),
     Files(Vec<File>),
@@ -172,11 +185,6 @@ pub struct State {
     pub groups: [Vec<usize>; 4],
     pub max_column: usize,
     pub draft: String,
-    pub branch: String,
-    pub create: bool,
-    pub remote: String,
-    pub destination: String,
-    pub network: Network,
     pub input: String,
     pub error: String,
     pub notice: String,
@@ -214,11 +222,6 @@ impl Default for State {
             groups: Default::default(),
             max_column: 0,
             draft: String::new(),
-            branch: String::new(),
-            create: false,
-            remote: String::new(),
-            destination: String::new(),
-            network: Network::Fetch,
             input: String::new(),
             error: String::new(),
             notice: String::new(),
@@ -314,7 +317,7 @@ impl State {
         !self.repo.root.as_os_str().is_empty()
     }
     pub fn busy(&self) -> bool {
-        self.saving || self.queue.is_some() || self.running.is_some()
+        self.saving || self.queue.is_some() || self.running.is_some() || self.forms.comparing()
     }
     pub fn locked(&self) -> bool {
         self.saving
@@ -677,14 +680,20 @@ impl State {
         let write = running.write;
         let cloned = running.write && running.load;
         self.running = None;
+        // A read for a modal can interrupt the workspace's first file preview.
+        if matches!(
+            result,
+            Ok(Outcome::ToolStarted
+                | Outcome::Repository(_)
+                | Outcome::DiscardDiff(_)
+                | Outcome::Conflict(_))
+        ) && self.patch.note == "读取差异…"
+            && let Some((source, index)) = self.selected.clone()
+        {
+            self.choose(source, index);
+        }
         match result {
-            Ok(Outcome::ToolStarted) => {
-                if self.patch.note == "读取差异…"
-                    && let Some((source, index)) = self.selected.clone()
-                {
-                    self.choose(source, index);
-                }
-            }
+            Ok(Outcome::ToolStarted) => {}
             Ok(Outcome::Tabs(session, opened)) => tabs.restore(self, session, opened, ui),
             Ok(Outcome::Tab(result)) => tabs.loaded(self, *result, ui),
             Ok(Outcome::Unavailable) => {
@@ -735,6 +744,27 @@ impl State {
             Ok(Outcome::Confirm(plan)) => {
                 self.forms.discard = Some(plan);
                 ui.open_dialog("discard");
+            }
+            Ok(Outcome::Conflict(plan)) => {
+                self.forms.conflict = Some(plan);
+                ui.open_dialog("conflict");
+            }
+            Ok(Outcome::Repository(config)) => {
+                self.forms.repository = Some((*config).into());
+                ui.open_dialog("repository");
+            }
+            Ok(Outcome::DiscardDiff(patch)) => {
+                if let Some(batch) = &mut self.forms.batch {
+                    batch.patch = patch;
+                }
+            }
+            Ok(Outcome::Batch(plan)) => {
+                if ui.is_dialog_open("discard-files")
+                    && let Some(batch) = &mut self.forms.batch
+                {
+                    batch.plan = Some(plan);
+                    ui.open_dialog("confirm-discard");
+                }
             }
             Ok(Outcome::Loaded(repo, focus)) => {
                 if focus == Focus::Restore || self.resume.is_some() {
@@ -794,6 +824,7 @@ impl State {
                     && status.upstream == self.repo.status.upstream
                     && status.ahead == self.repo.status.ahead
                     && status.behind == self.repo.status.behind
+                    && status.has_changes() == self.repo.status.has_changes()
                 {
                     let last = self.selected_path();
                     self.repo.status = status.into();
@@ -817,7 +848,9 @@ impl State {
                         self.draft.clone_from(&self.settings.template);
                         self.editor.reset_options();
                     }
-                    Action::Stash { .. } => self.forms.stash_message.clear(),
+                    Action::Stash { .. } | Action::StashWithOptions { .. } => {
+                        self.forms.stash_message.clear()
+                    }
                     _ => {}
                 }
                 self.notice = format!("{}成功", action.label());
@@ -826,6 +859,7 @@ impl State {
                     Action::Switch { .. }
                         | Action::Checkout(_)
                         | Action::BranchAt { .. }
+                        | Action::CreateBranch { checkout: true, .. }
                         | Action::Merge { .. }
                         | Action::AbortMerge
                 ) {
@@ -886,7 +920,13 @@ impl State {
             write: job.writing(),
             remote: matches!(
                 job,
-                Job::Write(Action::Remote { .. }) | Job::Publish(..) | Job::Clone(..)
+                Job::Write(
+                    Action::Remote { .. }
+                        | Action::Pull { .. }
+                        | Action::Push { .. }
+                        | Action::DeleteRemote { .. }
+                ) | Job::Publish(..)
+                    | Job::Clone(..)
             ),
         });
         let head = self.repo.current().clone();
@@ -913,6 +953,19 @@ impl State {
                     .clone_into(&url, &path)
                     .map(|r| Outcome::Loaded(Box::new(r), Focus::New)),
                 Job::Inspect(f) => git.prepare_discard(&f).map(Outcome::Confirm),
+                Job::InspectConflict(status, path, op) => git
+                    .prepare_conflict(&status, &path, op)
+                    .map(|plan| Outcome::Conflict(Box::new(plan))),
+                Job::InspectBatch(status, files, reset) => git
+                    .prepare_batch(&status, &files, reset)
+                    .map(|plan| Outcome::Batch(Box::new(plan))),
+                Job::DiscardDiff(file) => Ok(Outcome::DiscardDiff(
+                    git.patch(&Source::Work, &file)
+                        .unwrap_or_else(|e| Patch::note(&e)),
+                )),
+                Job::Repository => git
+                    .repository_config()
+                    .map(|config| Outcome::Repository(Box::new(config))),
                 Job::Load(root, scope, Focus::Restore) => match git.load(scope) {
                     Ok(repo) if library::same_path(&repo.root, &root) => {
                         Ok(Outcome::Loaded(Box::new(repo), Focus::Restore))
@@ -945,6 +998,8 @@ impl State {
                             | Action::StageMany { .. }
                             | Action::Hunk(..)
                             | Action::Discard(_)
+                            | Action::Conflict(_)
+                            | Action::DiscardBatch(_)
                     ) && let Ok(status) = git.status()
                     {
                         Outcome::LocalStatus(a.label(), Box::new(status))

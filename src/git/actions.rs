@@ -21,7 +21,40 @@ impl Network {
     }
 }
 #[derive(Clone, Debug)]
+pub enum StashScope {
+    Staged(std::sync::Arc<Vec<u8>>),
+    Selected(Vec<File>),
+    Work {
+        keep_index: bool,
+        untracked: bool,
+        all: bool,
+    },
+}
+#[derive(Clone, Debug)]
 pub enum Action {
+    Pull {
+        remote: super::RemoteUrl,
+        branch: String,
+        options: super::PullOptions,
+    },
+    Push {
+        remote: super::RemoteUrl,
+        branches: Vec<super::PushBranch>,
+        tags: bool,
+    },
+    CreateBranch {
+        branch: String,
+        revision: String,
+        checkout: bool,
+    },
+    DeleteBranch(Reference),
+    DeleteRemote {
+        remote: super::RemoteUrl,
+        target: Reference,
+    },
+    Configure(Box<super::RepositoryConfig>),
+    DiscardBatch(Box<super::DiscardBatch>),
+    Conflict(Box<super::ConflictPlan>),
     Hunk(super::HunkOp, super::Hunk),
     Checkout(Reference),
     StageMany {
@@ -55,6 +88,10 @@ pub enum Action {
         message: String,
         untracked: bool,
     },
+    StashWithOptions {
+        message: String,
+        scope: StashScope,
+    },
     ApplyStash {
         entry: Reference,
         index: bool,
@@ -68,6 +105,14 @@ pub enum Action {
 impl Action {
     pub fn label(&self) -> &'static str {
         match self {
+            Self::Pull { .. } => "拉取",
+            Self::Push { .. } => "推送",
+            Self::CreateBranch { .. } => "创建分支",
+            Self::DeleteBranch(_) => "删除分支",
+            Self::DeleteRemote { .. } => "删除远程分支",
+            Self::Configure(_) => "保存仓库设置",
+            Self::DiscardBatch(_) => "丢弃更改",
+            Self::Conflict(plan) => plan.op().label(),
             Self::Hunk(super::HunkOp::Stage, _) => "暂存区块",
             Self::Hunk(super::HunkOp::Unstage, _) => "取消暂存区块",
             Self::Hunk(super::HunkOp::Discard, _) => "丢弃区块",
@@ -81,7 +126,7 @@ impl Action {
             Self::Merge { .. } => "合并分支",
             Self::AbortMerge => "中止合并",
             Self::Discard(_) => "丢弃未暂存修改",
-            Self::Stash { .. } => "贮藏更改",
+            Self::Stash { .. } | Self::StashWithOptions { .. } => "贮藏更改",
             Self::ApplyStash { .. } => "恢复贮藏",
             Self::Remote { kind, .. } => kind.label(),
         }
@@ -102,7 +147,7 @@ fn matches_batch(current: &[File], files: &[File]) -> bool {
 // Even a literal Git pathspec names an entire subtree. A file/directory
 // replacement can implicitly stage (or restore) unselected descendants,
 // and adding a child may also remove a tracked file at an ancestor.
-fn checked_paths<'a>(current: &[File], selected: &'a [File]) -> Result<Vec<&'a str>> {
+pub(super) fn checked_paths<'a>(current: &[File], selected: &'a [File]) -> Result<Vec<&'a str>> {
     use std::collections::HashSet;
     fn paths(f: &File) -> impl Iterator<Item = &str> {
         std::iter::once(f.path.trim_end_matches('/'))
@@ -142,6 +187,11 @@ impl Git {
             && matches!(
                 action,
                 Action::Commit { .. }
+                    | Action::CreateBranch { .. }
+                    | Action::DeleteBranch(_)
+                    | Action::DeleteRemote { .. }
+                    | Action::Pull { .. }
+                    | Action::Push { .. }
                     | Action::Checkout(_)
                     | Action::Switch { .. }
                     | Action::BranchAt { .. }
@@ -156,6 +206,54 @@ impl Git {
             );
         }
         match action {
+            Action::Pull {
+                remote,
+                branch,
+                options,
+            } => {
+                self.check_remote(remote)?;
+                self.pull(&now, &remote.name, branch, *options)?;
+            }
+            Action::Push {
+                remote,
+                branches,
+                tags,
+            } => self.push_branches(remote, branches, *tags)?,
+            Action::DeleteRemote { remote, target } => self.delete_remote(remote, target)?,
+            Action::Configure(config) => self.configure(config)?,
+            Action::DiscardBatch(plan) => self.discard_batch(&now, plan)?,
+            Action::Conflict(plan) => self.resolve_conflict(&now, plan)?,
+            Action::CreateBranch {
+                branch,
+                revision,
+                checkout,
+            } => {
+                self.branch_name(branch)?;
+                let oid = self.text(&[
+                    "rev-parse",
+                    "--verify",
+                    "--end-of-options",
+                    &format!("{revision}^{{commit}}"),
+                ])?;
+                if *checkout {
+                    self.write(
+                        &["switch", "--no-overwrite-ignore", "-c", branch, &oid],
+                        None,
+                    )?;
+                } else {
+                    self.write(&["branch", "--", branch, &oid], None)?;
+                }
+            }
+            Action::DeleteBranch(target) => {
+                if target.group != 0
+                    || target.is_current_branch(expected)
+                    || !self.refs()?.contains(target)
+                {
+                    return Err("不能删除当前分支或已变化的分支，请刷新后重试。".into());
+                }
+                self.branch_name(&target.name)?;
+                self.write(&["branch", "-d", "--", &target.name], None)?;
+            }
             Action::Hunk(op, hunk) => self.apply_hunk(&now, *op, hunk)?,
             Action::Stage { file, add } => self.stage(&now, file.as_ref(), *add)?,
             Action::Checkout(reference) => self.checkout(&now, reference)?,
@@ -222,7 +320,16 @@ impl Git {
                 self.write(&["merge", "--abort"], None)?;
             }
             Action::Discard(plan) => self.discard(&now, plan)?,
-            Action::Stash { message, untracked } => self.stash(&now, message, *untracked)?,
+            Action::Stash { message, untracked } => self.stash(
+                &now,
+                message,
+                &StashScope::Work {
+                    untracked: *untracked,
+                    keep_index: false,
+                    all: false,
+                },
+            )?,
+            Action::StashWithOptions { message, scope } => self.stash(&now, message, scope)?,
             Action::ApplyStash { entry, index } => self.apply_stash(&now, entry, *index)?,
             Action::Remote {
                 kind,
@@ -233,7 +340,7 @@ impl Git {
                 {
                     return Err("远程仓库已变化，请重新选择。".into());
                 }
-                if *kind != Network::Fetch {
+                if *kind == Network::Push {
                     if now.head.branch.is_empty() || now.head.oid.is_empty() {
                         return Err("请先切换到有提交的本地分支。".into());
                     }
@@ -243,27 +350,12 @@ impl Git {
                     Network::Fetch => {
                         self.write(&["fetch", remote], None)?;
                     }
-                    Network::Pull => {
-                        if !now.clean() {
-                            return Err("请先完成合并或处理本地更改，再执行拉取。".into());
-                        }
-                        let (ff, rebase) = match self.settings.pull {
-                            super::PullMode::FastForwardOnly => ("--ff-only", "--no-rebase"),
-                            super::PullMode::Merge => ("--ff", "--no-rebase"),
-                            super::PullMode::Rebase => ("--ff", "--rebase"),
-                        };
-                        self.write(
-                            &[
-                                "pull",
-                                ff,
-                                rebase,
-                                "--no-autostash",
-                                remote,
-                                &format!("refs/heads/{branch}"),
-                            ],
-                            None,
-                        )?;
-                    }
+                    Network::Pull => self.pull(
+                        &now,
+                        remote,
+                        branch,
+                        super::PullOptions::new(self.settings.pull),
+                    )?,
                     Network::Push => {
                         let spec = format!("refs/heads/{}:refs/heads/{branch}", now.head.branch);
                         let mut args = vec!["push", "--no-force", "--no-follow-tags"];
@@ -278,7 +370,7 @@ impl Git {
         }
         Ok(())
     }
-    fn branch_name(&self, name: &str) -> Result<()> {
+    pub(super) fn branch_name(&self, name: &str) -> Result<()> {
         if name.starts_with('-')
             || name.is_empty()
             || self.text(&["check-ref-format", "--branch", name])? != name

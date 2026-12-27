@@ -1,4 +1,4 @@
-name: GitTools macOS arm64
+name: SmallGit macOS arm64
 
 on:
   push:
@@ -58,7 +58,7 @@ jobs:
         id: tests
         shell: bash
         run: |
-          report="$RUNNER_TEMP/gittools-tests.txt"
+          report="$RUNNER_TEMP/smallgit-tests.txt"
           if cargo test --release --locked --target "$TEST_TARGET" --no-fail-fast --color never 2>&1 | tee "$report"; then
             echo "Tests on $TEST_TARGET" >> "$GITHUB_STEP_SUMMARY"
             grep '^test result:' "$report" >> "$GITHUB_STEP_SUMMARY"
@@ -76,7 +76,7 @@ jobs:
         if: success() && steps.tests.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          path: dist/GitTools-macOS-arm64.zip
+          path: dist/SmallGit-macOS-arm64.zip
           archive: false
           if-no-files-found: error
           retention-days: 30

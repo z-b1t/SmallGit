@@ -35,7 +35,7 @@ impl FileIndex {
     fn ready(&self, len: usize, query: &str, by_path: bool) -> bool {
         self.view.included.len() == len && self.query == query && self.by_path == by_path
     }
-    fn view(&mut self, files: &[File], search: &str, by_path: bool) -> Arc<FileView> {
+    pub(super) fn view(&mut self, files: &[File], search: &str, by_path: bool) -> Arc<FileView> {
         let query = search.trim().to_lowercase();
         if self.ready(files.len(), &query, by_path) {
             return self.view.clone();
@@ -171,7 +171,7 @@ fn status_style(code: char) -> Color {
         _ => Color::hex(0xb66b00),
     }
 }
-fn badge(ui: &mut Ui<'_>, code: char) {
+pub(super) fn badge(ui: &mut Ui<'_>, code: char) {
     let (color, icon) = match code {
         'M' => (Color::hex(0xffa900), I::Edit),
         'D' => (RED, I::Minus),
@@ -248,6 +248,38 @@ fn batch(ui: &mut Ui<'_>, s: &mut State, src: &Source, view: &FileView, chosen: 
         }
     }
 }
+fn conflict_menu(
+    ui: &mut Ui<'_>,
+    status: &Arc<git::Status>,
+    file: &File,
+    external: &mut Option<external::Open>,
+) -> Option<git::ConflictOp> {
+    use git::ConflictOp::*;
+    let mut choice = None;
+    ui.submenu("解决冲突").children(|ui| {
+        let stages = status.unmerged.get(&file.path).filter(|v| v.supported());
+        let active = file.code == 'U' && stages.is_some();
+        if ui.menu_item("打开外部合并工具").disabled(!active).clicked() {
+            *external = Some(external::Open::Conflict(status.clone(), file.path.clone()));
+        }
+        ui.menu_separator();
+        for op in [Ours, Theirs, Remerge, Resolve, Unresolve] {
+            if op == Remerge {
+                ui.menu_separator();
+            }
+            let enabled = match op {
+                Unresolve => status.resolved.contains_key(&file.path),
+                Remerge => active && stages.is_some_and(git::Stages::both_sides),
+                _ => active,
+            };
+            if ui.menu_item(op.label()).disabled(!enabled).clicked() {
+                choice = Some(op);
+            }
+        }
+    });
+    choice
+}
+
 fn section(ui: &mut Ui<'_>, s: &mut State, source: Source) {
     let count = s.list(&source).len();
     let editable = !matches!(source, Source::History { .. });
@@ -304,6 +336,7 @@ fn section(ui: &mut Ui<'_>, s: &mut State, source: Source) {
     }
     let mut clicked = None;
     let mut stage = None;
+    let mut conflict = None;
     let mut discard = None;
     let mut external = None;
     ui.list(rows)
@@ -328,30 +361,32 @@ fn section(ui: &mut Ui<'_>, s: &mut State, source: Source) {
                 })
                 .when(!selected, |r| r.hover(|t| t.bg(HOVER)))
                 .children(|ui| {
-                    let (_, r) = ui.row().fill().gap(8).children_with_response(|ui| {
-                        if editable {
-                            badge(ui, f.code);
-                            let name = if s.editor.short_paths {
-                                f.path.rsplit('/').next().unwrap_or(&f.path).to_owned()
-                            } else {
-                                f.label()
-                            };
-                            ui.text(name).w_fill().truncate().text_size(13);
-                            return;
-                        }
-                        let color = status_style(f.code);
-                        ui.row()
-                            .size(16, 16)
-                            .center()
-                            .rounded(3)
-                            .bg(WHITE.mix(color, 0.13))
-                            .children(|ui| {
-                                ui.text(f.code).text_size(11).text_color(color).font_bold();
-                            });
-                        ui.text(f.label())
-                            .w_fill()
-                            .truncate()
-                            .text_color(if selected { BLUE } else { INK });
+                    let (_, r) = ui.key(f, |ui| {
+                        ui.row().fill().gap(8).children_with_response(|ui| {
+                            if editable {
+                                badge(ui, f.code);
+                                let name = if s.editor.short_paths {
+                                    f.path.rsplit('/').next().unwrap_or(&f.path).to_owned()
+                                } else {
+                                    f.label()
+                                };
+                                ui.text(name).w_fill().truncate().text_size(13);
+                                return;
+                            }
+                            let color = status_style(f.code);
+                            ui.row()
+                                .size(16, 16)
+                                .center()
+                                .rounded(3)
+                                .bg(WHITE.mix(color, 0.13))
+                                .children(|ui| {
+                                    ui.text(f.code).text_size(11).text_color(color).font_bold();
+                                });
+                            ui.text(f.label())
+                                .w_fill()
+                                .truncate()
+                                .text_color(if selected { BLUE } else { INK });
+                        })
                     });
                     if r.clicked() {
                         clicked = Some(i);
@@ -367,7 +402,18 @@ fn section(ui: &mut Ui<'_>, s: &mut State, source: Source) {
                         if ui.menu_item("查看差异").icon(I::FileCode).clicked() {
                             clicked = Some(i);
                         }
-                        if editable {
+                        if ui
+                            .menu_item(if cfg!(target_os = "macos") {
+                                "在访达中显示"
+                            } else {
+                                "在资源管理器里打开"
+                            })
+                            .disabled(f.code == 'D')
+                            .clicked()
+                        {
+                            external = Some(external::Open::Reveal(f.path.clone()));
+                        }
+                        if editable && f.code != 'U' {
                             if ui
                                 .menu_item(action)
                                 .icon(if add { I::Plus } else { I::Minus })
@@ -391,12 +437,13 @@ fn section(ui: &mut Ui<'_>, s: &mut State, source: Source) {
                         {
                             external = Some(external::Open::Editor(Some(f.path.clone())));
                         }
-                        if f.code == 'U' {
-                            if ui.menu_item("用冲突工具解决…").clicked() {
-                                external = Some(external::Open::Conflict(f.clone()));
-                            }
-                        } else if ui.menu_item("用外部工具比较").clicked() {
+                        if f.code != 'U' && ui.menu_item("用外部工具比较").clicked() {
                             external = Some(external::Open::Compare(source.clone(), f.clone()));
+                        }
+                        if editable
+                            && let Some(op) = conflict_menu(ui, &s.repo.status, f, &mut external)
+                        {
+                            conflict = Some((f.path.clone(), op));
                         }
                         ui.menu_separator();
                         if ui.menu_item("复制相对路径").icon(I::Copy).clicked() {
@@ -413,13 +460,18 @@ fn section(ui: &mut Ui<'_>, s: &mut State, source: Source) {
         });
     if let Some(tool) = external {
         external::open(ui, s, tool);
+    } else if let Some((path, op)) = conflict {
+        s.request(Job::InspectConflict(s.repo.status.clone(), path, op));
     } else if let Some(i) = discard {
         s.request(Job::Inspect(s.list(&source)[i].clone()));
     } else if let Some(i) = stage {
         let f = s.list(&source)[i].clone();
         if f.code == 'U' {
-            s.choose(source, i);
-            ui.open_dialog("conflict");
+            s.request(Job::InspectConflict(
+                s.repo.status.clone(),
+                f.path,
+                git::ConflictOp::Resolve,
+            ));
         } else {
             s.selected = Some((source, i));
             s.patch = Patch::note("正在更新暂存区…");
@@ -527,7 +579,6 @@ fn hunk_actions(ui: &mut Ui<'_>, hunk: &git::Hunk, staged: bool) -> Option<git::
 fn diff(ui: &mut Ui<'_>, s: &mut State) {
     let editable = s.commit.is_none();
     let mut hide_numbers = s.editor.hide_numbers;
-    let mut operation = None;
     let Some(f) = s.selected_file() else {
         center(
             ui,
@@ -646,6 +697,36 @@ fn diff(ui: &mut Ui<'_>, s: &mut State) {
         &s.commit,
         s.selected.as_ref().map(|v| matches!(v.0, Source::Index)),
     );
+    let in_index = matches!(s.selected, Some((Source::Index, _)));
+    let operation = patch_view(
+        ui,
+        key,
+        f,
+        patch,
+        hide_numbers,
+        editable.then_some(in_index),
+    );
+    s.editor.hide_numbers = hide_numbers;
+    if let Some((op, hunk)) = operation {
+        if op == git::HunkOp::Discard {
+            s.editor.discard = Some(hunk);
+            ui.open_dialog("discard-hunk");
+        } else {
+            s.request(Job::Write(Action::Hunk(op, hunk)));
+        }
+    }
+}
+
+pub(super) fn patch_view(
+    ui: &mut Ui<'_>,
+    key: impl std::hash::Hash,
+    f: &File,
+    patch: &Patch,
+    hide_numbers: bool,
+    staged: Option<bool>,
+) -> Option<(git::HunkOp, git::Hunk)> {
+    let mut operation = None;
+    let editable = staged.is_some();
     ui.key(key, |ui| {
         let view_width = (ui.available_width() - 9.).max(260.);
         let font = cpui::Font::mono(if editable { 12. } else { 13. });
@@ -660,12 +741,11 @@ fn diff(ui: &mut Ui<'_>, s: &mut State) {
                     .show(|ui, i| {
                         let line = &patch.lines[i];
                         if line.kind == '@' {
-                            if editable {
+                            if let Some(in_index) = staged {
                                 let Ok(index) = patch.headers.binary_search(&i) else {
                                     return;
                                 };
                                 let n = index + 1;
-                                let in_index = matches!(s.selected, Some((Source::Index, _)));
                                 ui.row()
                                     .offset(offset, 0)
                                     .w(view_width)
@@ -777,15 +857,7 @@ fn diff(ui: &mut Ui<'_>, s: &mut State) {
             ui.request_repaint();
         }
     });
-    s.editor.hide_numbers = hide_numbers;
-    if let Some((op, hunk)) = operation {
-        if op == git::HunkOp::Discard {
-            s.editor.discard = Some(hunk);
-            ui.open_dialog("discard-hunk");
-        } else {
-            s.request(Job::Write(Action::Hunk(op, hunk)));
-        }
-    }
+    operation
 }
 pub fn staging(ui: &mut Ui<'_>, s: &mut State, width: &mut f32, height: &mut f32) {
     ui.resizable(width)

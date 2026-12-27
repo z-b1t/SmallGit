@@ -1,10 +1,10 @@
-# GitTools macOS 版实施方案
+# SmallGit macOS 版实施方案
 
-**建议沿用现有 Rust、CPUI 和本机 Git，一套源码维护 Windows 与 macOS。** 先做 Apple Silicon 版，最低系统暂定 macOS 13。第一份交付物是可从 Finder 双击的 `GitTools.app`，能完成从打开仓库到提交、退出、恢复标签的完整流程。公开分发用签名并公证的 ZIP。需要支持 Intel 时，再加第二个架构并合并成 Universal 2。
+**建议沿用现有 Rust、CPUI 和本机 Git，一套源码维护 Windows 与 macOS。** 先做 Apple Silicon 版，最低系统暂定 macOS 13。第一份交付物是可从 Finder 双击的 `SmallGit.app`，能完成从打开仓库到提交、退出、恢复标签的完整流程。公开分发用签名并公证的 ZIP。需要支持 Intel 时，再加第二个架构并合并成 Universal 2。
 
 ## 可行性与工作量
 
-基线为 [GitTools 0.5.1](../Cargo.toml)，提交 `e6191c0`。锁定的 CPUI 0.4.3 随包 README 将 macOS 13 列为已验证平台。检查其源码可见 macOS 原生文件选择器和 Command 键映射。GitTools 已在 [窗口入口](../src/ui/mod.rs) 对 Windows 单独绘制标题栏，其他平台使用系统窗口装饰。[打开仓库目录](../src/ui/chrome.rs) 和 [打开比较链接](../src/ui/composer.rs) 都已有 macOS 分支。
+基线为 [SmallGit 0.5.1](../Cargo.toml)，提交 `e6191c0`。锁定的 CPUI 0.4.3 随包 README 将 macOS 13 列为已验证平台。检查其源码可见 macOS 原生文件选择器和 Command 键映射。SmallGit 已在 [窗口入口](../src/ui/mod.rs) 对 Windows 单独绘制标题栏，其他平台使用系统窗口装饰。[打开仓库目录](../src/ui/chrome.rs) 和 [打开比较链接](../src/ui/composer.rs) 都已有 macOS 分支。
 
 本次在 Windows 上用 Rust 1.96.0、独立的目标标准库及原有 `Cargo.lock`，设置 `MACOSX_DEPLOYMENT_TARGET=13.0`，对主项目执行了以下检查。**两条均通过**，覆盖库、桌面程序和测试代码。尚未在 macOS 链接、运行测试或启动窗口，独立的早期原型不在范围内。
 
@@ -28,7 +28,7 @@ cargo check --locked --all-targets --target x86_64-apple-darwin
 
 ### 1. 先让 Finder 启动的应用可用
 
-- **保存用户数据。** [Library::default](../src/ui/library.rs) 只从 `LOCALAPPDATA` 派生 `recent.txt`，`settings.toml` 和 `tabs.txt` 也依赖这一路径。缺少该变量时，设置保存会报错，最近仓库和标签不会写入。提取 `app_data_dir()`，Windows 保持原路径，macOS 使用 `~/Library/Application Support/GitTools/`。沿用现有格式和临时文件替换逻辑，测试注入临时目录。目录不可写要提示用户。[Apple 应用数据目录](https://developer.apple.com/documentation/foundation/url/applicationsupportdirectory)
+- **保存用户数据。** [Library::default](../src/ui/library.rs) 只从 `LOCALAPPDATA` 派生 `recent.txt`，`settings.toml` 和 `tabs.txt` 也依赖这一路径。缺少该变量时，设置保存会报错，最近仓库和标签不会写入。提取 `app_data_dir()`，Windows 保持原路径，macOS 使用 `~/Library/Application Support/SmallGit/`。沿用现有格式和临时文件替换逻辑，测试注入临时目录。目录不可写要提示用户。[Apple 应用数据目录](https://developer.apple.com/documentation/foundation/url/applicationsupportdirectory)
 - **统一定位 Git。** [Settings::git_program](../src/settings.rs) 目前默认返回 `git`。从 Finder 启动时不能假设有终端的完整环境。用户指定绝对路径时只验证该路径，失败应显示错误。自动模式从进程 `PATH` 中的绝对目录收集候选，再补充 `/opt/homebrew/bin/git`、`/usr/local/bin/git`。去重后把 `/usr/bin/git` 排在最后，避免抢先触发开发工具安装提示。首次解析在后台完成，用 `git --version` 验证候选，设置页和所有 Git 操作共用选中的绝对路径。显示路径和版本，设置变化或启动失败时重新检测。未找到 Git 时允许进入设置，提供 `xcode-select --install` 或手选已有 Git 的指引。[Homebrew 安装目录](https://docs.brew.sh/Installation) · [Apple 命令行工具](https://developer.apple.com/documentation/xcode/installing-the-command-line-tools/)
 - **处理路径差异。** 按 `git rev-parse --show-toplevel` 返回的工作区根识别标签。对已有目录在后台解析别名，验证软链接、`/var` 与 `/private/var`、大小写敏感卷及不同 worktree。路径比较不统一转小写。Git 返回的文件名保持原样传回，覆盖重音组合字符、空格、中文、可执行位和符号链接。
 - **快捷键与退出。** [主窗口](../src/ui/mod.rs) 已使用 `Shortcut::command`。用同一对象的显示文本替换 [菜单](../src/ui/chrome.rs) 和 [帮助](../src/ui/dialogs.rs) 里写死的 `Ctrl+`，为 Mac 增加 `⌘R` 刷新，保留 F5。验证 `⌘W` 只关闭当前标签且保护草稿，`⌘Q` 和关闭窗口都执行写操作保护与会话保存。维持现有草稿不跨重启保存的规则。
@@ -54,12 +54,12 @@ git --version
 xcrun --sdk macosx --show-sdk-path
 cargo test --release --locked
 cargo build --release --locked --target aarch64-apple-darwin
-./target/aarch64-apple-darwin/release/gittools "/绝对路径/测试仓库"
+./target/aarch64-apple-darwin/release/smallgit "/绝对路径/测试仓库"
 ```
 
-1. **组装应用。** 新增 `scripts/package-macos.sh` 和 `packaging/macos/Info.plist.in`，保留 [Windows 打包脚本](../scripts/package.ps1)。将二进制放入 `GitTools.app/Contents/MacOS/GitTools`，在 `Contents/Info.plist` 填入稳定的 Bundle ID、对应的可执行名、版本及最低系统。图标、使用说明和按 macOS 目标收集的依赖许可放入 `Contents/Resources/`。开发包可用本地临时签名做真机测试。[Apple 应用包结构](https://developer.apple.com/documentation/bundleresources/placing-content-in-a-bundle)
+1. **组装应用。** 新增 `scripts/package-macos.sh` 和 `packaging/macos/Info.plist.in`，保留 [Windows 打包脚本](../scripts/package.ps1)。将二进制放入 `SmallGit.app/Contents/MacOS/SmallGit`，在 `Contents/Info.plist` 填入稳定的 Bundle ID、对应的可执行名、版本及最低系统。图标、使用说明和按 macOS 目标收集的依赖许可放入 `Contents/Resources/`。开发包可用本地临时签名做真机测试。[Apple 应用包结构](https://developer.apple.com/documentation/bundleresources/placing-content-in-a-bundle)
 2. **按需合并 Intel。** 增装 `x86_64-apple-darwin` 目标，使用同一锁文件和部署版本构建。用 `lipo -create` 合并两个可执行文件，`lipo -archs` 检查结果，合并后再签名。两个架构分别验证后才标注 Universal 2。[Apple 通用二进制指南](https://developer.apple.com/documentation/apple-silicon/building-a-universal-macos-binary)
-3. **公开发行。** 使用 Developer ID Application 证书签名，开启 Hardened Runtime 和安全时间戳。用 `ditto` 压缩应用，`xcrun notarytool submit … --wait` 提交，确认结果为 `Accepted` 并检查日志。将票据用 `xcrun stapler staple` 附到 `.app`，验证后重新压缩为 `dist/GitTools-macOS-arm64.zip`。证书和凭据只由受保护的发布任务读取。[Apple 公证要求](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) · [ZIP 与公证票据流程](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
+3. **公开发行。** 使用 Developer ID Application 证书签名，开启 Hardened Runtime 和安全时间戳。用 `ditto` 压缩应用，`xcrun notarytool submit … --wait` 提交，确认结果为 `Accepted` 并检查日志。将票据用 `xcrun stapler staple` 附到 `.app`，验证后重新压缩为 `dist/SmallGit-macOS-arm64.zip`。证书和凭据只由受保护的发布任务读取。[Apple 公证要求](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) · [ZIP 与公证票据流程](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
 
 ## 发布验收
 

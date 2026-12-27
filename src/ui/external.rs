@@ -1,5 +1,5 @@
 use super::*;
-use gittools::settings::{Compare, Editor, Terminal};
+use smallgit::settings::{Compare, Editor, Terminal};
 use std::{
     env, fs,
     path::{Component, Path},
@@ -16,14 +16,19 @@ use macos::{comparison, editor};
 pub(super) use macos::{is_app, terminal};
 
 pub enum Open {
+    Config,
+    Folder,
+    Reveal(String),
     Editor(Option<String>),
+    #[cfg(not(target_os = "macos"))]
+    GitBash,
     Terminal,
     Compare(Source, File),
-    Conflict(File),
+    Conflict(Arc<git::Status>, String),
 }
 
 pub fn open(ui: &mut Ui<'_>, s: &mut State, tool: Open) {
-    if matches!(tool, Open::Conflict(_)) && s.settings.conflict_path.is_empty() {
+    if matches!(tool, Open::Conflict(..)) && s.settings.conflict_path.trim().is_empty() {
         ui.toast("请先在「设置 → 外部工具」中选择冲突解决程序。");
         return;
     }
@@ -49,7 +54,12 @@ fn find(names: &[&str], locations: &[(&str, &str)]) -> git::Result<PathBuf> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn editor(v: &Settings) -> git::Result<PathBuf> {
+fn editor(v: &Settings) -> git::Result<Command> {
+    editor_path(v).map(Command::new)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn editor_path(v: &Settings) -> git::Result<PathBuf> {
     match v.editor {
         Editor::VSCode => find(
             &["Code.exe"],
@@ -83,6 +93,98 @@ fn editor(v: &Settings) -> git::Result<PathBuf> {
     }
 }
 
+fn repo_directory(git: &Git) -> git::Result<PathBuf> {
+    // Git for Windows reports drive:/path. Explorer expects a native path,
+    // without the verbatim prefix produced by canonicalize().
+    let root = std::path::absolute(&git.root).map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    let root = {
+        let path = root.to_str().ok_or("仓库路径编码无效")?;
+        match path.strip_prefix(r"\\?\UNC\") {
+            Some(unc) => PathBuf::from(format!(r"\\{unc}")),
+            None => PathBuf::from(
+                path.strip_prefix(r"\\?\")
+                    .unwrap_or(path)
+                    .replace('/', "\\"),
+            ),
+        }
+    };
+    if !root.is_dir() {
+        return Err(format!("仓库目录不存在或无法访问：{}", root.display()));
+    }
+    Ok(root)
+}
+
+fn file_manager() -> git::Result<Command> {
+    #[cfg(windows)]
+    let exe = find(&["explorer.exe"], &[("SystemRoot", "explorer.exe")])?;
+    #[cfg(target_os = "macos")]
+    let exe = "/usr/bin/open";
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let exe = "xdg-open";
+    Ok(Command::new(exe))
+}
+
+pub(super) fn folder(git: &Git) -> git::Result<Command> {
+    let mut cmd = file_manager()?;
+    cmd.arg(repo_directory(git)?);
+    Ok(cmd)
+}
+
+pub(super) fn reveal(git: &Git, path: &str) -> git::Result<Command> {
+    work_file(git, path)?;
+    let mut full = repo_directory(git)?;
+    full.extend(Path::new(path).components());
+    let mut cmd = file_manager()?;
+    #[cfg(windows)]
+    cmd.arg("/select,").arg(full);
+    #[cfg(target_os = "macos")]
+    cmd.arg("-R").arg(full);
+    #[cfg(not(any(windows, target_os = "macos")))]
+    cmd.arg(full.parent().ok_or("无效的文件目录")?);
+    Ok(cmd)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(super) fn git_bash(git: &Git) -> git::Result<Command> {
+    let root = repo_directory(git)?;
+    let git_exe = if git.settings.git_path.is_empty() {
+        find(&["git.exe"], &[]).ok()
+    } else {
+        Some(PathBuf::from(&git.settings.git_path))
+    };
+    // Git for Windows ships git.exe in cmd, bin or mingw64/bin.
+    let bundled = git_exe
+        .as_deref()
+        .filter(|p| p.is_absolute())
+        .and_then(Path::parent)
+        .and_then(Path::parent)
+        .and_then(|dir| {
+            if matches!(dir.file_name()?.to_str()?, "mingw64" | "mingw32" | "usr") {
+                dir.parent()
+            } else {
+                Some(dir)
+            }
+        })
+        .map(|dir| dir.join("git-bash.exe"))
+        .filter(|p| p.is_file());
+    let exe = match bundled {
+        Some(path) => path,
+        None => find(
+            &["git-bash.exe"],
+            &[
+                ("ProgramFiles", "Git/git-bash.exe"),
+                ("LOCALAPPDATA", "Programs/Git/git-bash.exe"),
+            ],
+        )
+        .map_err(|_| "未找到 Git Bash。请安装 Git for Windows，或在设置中指定其 git.exe 路径。")?,
+    };
+    let mut cmd = Command::new(exe);
+    cmd.current_dir(&root)
+        .arg(format!("--cd={}", root.display()));
+    Ok(cmd)
+}
+
 #[cfg(not(target_os = "macos"))]
 pub(super) fn terminal(git: &Git) -> git::Result<Command> {
     let v = &git.settings;
@@ -102,32 +204,21 @@ pub(super) fn terminal(git: &Git) -> git::Result<Command> {
             &["wt.exe"],
             &[("LOCALAPPDATA", "Microsoft/WindowsApps/wt.exe")],
         )?,
-        Terminal::GitBash => {
-            let git_exe = if !v.git_path.is_empty() {
-                Some(PathBuf::from(&v.git_path))
-            } else {
-                find(&["git.exe"], &[]).ok()
-            };
-            let bash = git_exe
-                .as_deref()
-                .and_then(Path::parent)
-                .and_then(Path::parent)
-                .map(|p| p.join("git-bash.exe"))
-                .filter(|p| p.is_file());
-            match bash {
-                Some(path) => path,
-                None => find(&["git-bash.exe"], &[("ProgramFiles", "Git/git-bash.exe")])?,
-            }
-        }
+        Terminal::GitBash => return git_bash(git),
         Terminal::Custom => PathBuf::from(&v.terminal_path),
     };
+    let root = repo_directory(git)?;
     let mut cmd = Command::new(exe);
+    cmd.current_dir(&root);
+    #[cfg(windows)]
+    if matches!(v.terminal, Terminal::PowerShell | Terminal::CommandPrompt) {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_CONSOLE: u32 = 0x10;
+        cmd.creation_flags(CREATE_NEW_CONSOLE);
+    }
     match v.terminal {
         Terminal::WindowsTerminal => {
-            cmd.arg("-d").arg(&git.root);
-        }
-        Terminal::GitBash => {
-            cmd.arg(format!("--cd={}", git.root.display()));
+            cmd.arg("-d").arg(&root);
         }
         Terminal::CommandPrompt => {
             cmd.arg("/D");
@@ -213,25 +304,33 @@ pub(super) fn pair(
     Ok([left, right])
 }
 
-pub(super) fn conflict(git: &Git, file: &File, temp: &TempDir) -> git::Result<Command> {
-    if file.code != 'U' || !git.status()?.work.contains(file) {
+pub(super) fn conflict(
+    git: &Git,
+    expected: &git::Status,
+    path: &str,
+    temp: &TempDir,
+) -> git::Result<Command> {
+    let now = git.status()?;
+    let stages = now.unmerged.get(path).ok_or("冲突已不存在，请刷新。")?;
+    if now.head != expected.head || expected.unmerged.get(path) != Some(stages) {
         return Err("冲突状态已变化，请刷新。".into());
     }
-    let merged = work_file(git, &file.path)?;
+    if !stages.supported() {
+        return Err("请用 Git 处理符号链接、子模块或复杂冲突。".into());
+    }
+    let merged = work_file(git, path)?;
     let mut cmd = Command::new(&git.settings.conflict_path);
     let args = &git.settings.conflict_args;
     let mut files = vec![("{merged}", merged)];
     let mut exports = Vec::new();
-    let entries = git.text(&["ls-files", "--unmerged", "-z", "--", &file.path])?;
-    for (index, token) in ["{base}", "{local}", "{remote}"].into_iter().enumerate() {
+    for (index, (token, name)) in ["{base}", "{local}", "{remote}"]
+        .into_iter()
+        .zip(stages.objects())
+        .enumerate()
+    {
         if args.contains(token) {
             let stage = (index + 1).to_string();
-            let entry = entries
-                .split_terminator('\0')
-                .filter_map(|s| s.split_once('\t'))
-                .find(|(meta, _)| meta.split_whitespace().nth(2) == Some(stage.as_str()));
-            let name = entry.map(|_| format!(":{stage}:{}", file.path));
-            let copy = snapshot(temp, &stage, &file.path)?;
+            let copy = snapshot(temp, &stage, path)?;
             exports.push((name, copy.clone()));
             files.push((token, copy));
         }
@@ -261,10 +360,15 @@ impl Open {
         let v = &git.settings;
         let mut temp = None;
         let mut command = match self {
+            Open::Config => {
+                let path = git
+                    .root
+                    .join(git.text(&["rev-parse", "--git-path", "config"])?);
+                let mut cmd = editor(v)?;
+                cmd.arg(path.canonicalize().map_err(|e| e.to_string())?);
+                cmd
+            }
             Open::Editor(file) => {
-                #[cfg(not(target_os = "macos"))]
-                let mut cmd = Command::new(editor(v)?);
-                #[cfg(target_os = "macos")]
                 let mut cmd = editor(v)?;
                 cmd.arg(match file {
                     None => git.root.clone(),
@@ -272,6 +376,10 @@ impl Open {
                 });
                 cmd
             }
+            Open::Folder => folder(git)?,
+            Open::Reveal(path) => reveal(git, &path)?,
+            #[cfg(not(target_os = "macos"))]
+            Open::GitBash => git_bash(git)?,
             Open::Terminal => terminal(git)?,
             Open::Compare(src, file) => {
                 let mut cmd = comparison(v)?;
@@ -280,15 +388,17 @@ impl Open {
                 temp = Some(dir);
                 cmd
             }
-            Open::Conflict(file) => {
+            Open::Conflict(expected, path) => {
                 let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
-                let cmd = conflict(git, &file, &dir)?;
+                let cmd = conflict(git, &expected, &path, &dir)?;
                 temp = Some(dir);
                 cmd
             }
         };
+        if command.get_current_dir().is_none() {
+            command.current_dir(&git.root);
+        }
         let mut child = command
-            .current_dir(&git.root)
             .spawn()
             .map_err(|e| format!("无法启动外部工具，请检查设置。{e}"))?;
         #[cfg(target_os = "macos")]

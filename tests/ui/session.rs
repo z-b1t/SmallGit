@@ -280,7 +280,9 @@ fn first_switch_after_restart_and_rapid_clicks_never_blank_the_workspace() {
     assert_eq!(w.app.state.repo.name(), "third");
     begin_switch(&mut w, "second");
     assert!(has_label(&w, "工作区"));
-    assert!(has_label(&w, "工作区干净"));
+    assert!(has_label(&w, "暂无提交记录"));
+    assert!(!has_label(&w, "工作区干净"));
+    assert!(!has_label(&w, "未提交的更改"));
     w.screenshot("tab-switch-restored");
     begin_switch(&mut w, "TapTap");
     assert!(has_label(&w, "工作区"));

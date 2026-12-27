@@ -54,14 +54,23 @@ fn tabs_and_context_actions() {
     w.click(536., 88.);
     w.settle();
     w.screenshot("discard");
-    assert!(w.app.state.forms.discard.is_some());
+    assert!(
+        !w.app
+            .state
+            .forms
+            .batch
+            .as_ref()
+            .unwrap()
+            .selected
+            .is_empty()
+    );
     w.escape();
     assert_eq!(g.status().unwrap().work.len(), 3);
     w.click(470., 88.);
     w.settle();
     w.screenshot("stash");
-    w.click_control(Role::CheckBox, "包含未跟踪文件（1）");
-    w.click_control(Role::Button, "贮藏");
+    w.click_control(Role::CheckBox, "未跟踪的文件");
+    w.click_control(Role::Button, "确定");
     assert!(w.app.state.repo.status.clean());
     assert!(w.app.state.open[3]);
     w.context(83., 483.);

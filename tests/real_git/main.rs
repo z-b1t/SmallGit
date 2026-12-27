@@ -1,11 +1,13 @@
 mod branches;
+mod conflict;
+mod dialogs;
 mod files;
 mod history;
 mod preferences;
 mod remotes;
 mod stash;
 
-use gittools::git::*;
+use smallgit::git::*;
 use std::{
     fs,
     path::PathBuf,
@@ -23,7 +25,7 @@ impl Drop for Fixture {
 impl Fixture {
     fn new() -> Self {
         let root = std::env::temp_dir().join(format!(
-            "gittools-{}-{}",
+            "smallgit-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
