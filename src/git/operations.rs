@@ -195,7 +195,7 @@ impl Git {
         ) {
             if self.status()?.head.merge.is_some() {
                 return Err(format!(
-                    "合并尚未完成。请在外部编辑器解决冲突，逐个暂存后提交，或点击“中止合并”。\n{err}"
+                    "合并尚未完成。请右键冲突文件选择「解决冲突」，逐个处理后提交，或点击“中止合并”。\n{err}"
                 ));
             }
             return Err(err);

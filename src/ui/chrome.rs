@@ -379,7 +379,7 @@ pub fn toolbar(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
             .children(|ui| {
                 ui.icon(I::GitMerge).size(16);
                 ui.text(if s.repo.status.conflicts > 0 {
-                    "正在合并，请在外部解决冲突并逐个暂存。"
+                    "正在合并，请右键冲突文件选择「解决冲突」。"
                 } else {
                     "合并尚未完成，请核对暂存区后提交。"
                 })

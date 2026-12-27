@@ -11,15 +11,16 @@ use tempfile::TempDir;
 pub enum Open {
     Config,
     Folder,
+    Reveal(String),
     Editor(Option<String>),
     GitBash,
     Terminal,
     Compare(Source, File),
-    Conflict(File),
+    Conflict(Arc<git::Status>, String),
 }
 
 pub fn open(ui: &mut Ui<'_>, s: &mut State, tool: Open) {
-    if matches!(tool, Open::Conflict(_)) && s.settings.conflict_path.is_empty() {
+    if matches!(tool, Open::Conflict(..)) && s.settings.conflict_path.trim().is_empty() {
         ui.toast("请先在「设置 → 外部工具」中选择冲突解决程序。");
         return;
     }
@@ -99,15 +100,33 @@ fn repo_directory(git: &Git) -> git::Result<PathBuf> {
     Ok(root)
 }
 
-pub(super) fn folder(git: &Git) -> git::Result<Command> {
+fn file_manager() -> git::Result<Command> {
     #[cfg(windows)]
     let exe = find(&["explorer.exe"], &[("SystemRoot", "explorer.exe")])?;
     #[cfg(target_os = "macos")]
     let exe = "open";
     #[cfg(not(any(windows, target_os = "macos")))]
     let exe = "xdg-open";
-    let mut cmd = Command::new(exe);
+    Ok(Command::new(exe))
+}
+
+pub(super) fn folder(git: &Git) -> git::Result<Command> {
+    let mut cmd = file_manager()?;
     cmd.arg(repo_directory(git)?);
+    Ok(cmd)
+}
+
+pub(super) fn reveal(git: &Git, path: &str) -> git::Result<Command> {
+    work_file(git, path)?;
+    let mut full = repo_directory(git)?;
+    full.extend(Path::new(path).components());
+    let mut cmd = file_manager()?;
+    #[cfg(windows)]
+    cmd.arg("/select,").arg(full);
+    #[cfg(target_os = "macos")]
+    cmd.arg("-R").arg(full);
+    #[cfg(not(any(windows, target_os = "macos")))]
+    cmd.arg(full.parent().ok_or("无效的文件目录")?);
     Ok(cmd)
 }
 
@@ -267,25 +286,33 @@ pub(super) fn pair(
     Ok([left, right])
 }
 
-pub(super) fn conflict(git: &Git, file: &File, temp: &TempDir) -> git::Result<Command> {
-    if file.code != 'U' || !git.status()?.work.contains(file) {
+pub(super) fn conflict(
+    git: &Git,
+    expected: &git::Status,
+    path: &str,
+    temp: &TempDir,
+) -> git::Result<Command> {
+    let now = git.status()?;
+    let stages = now.unmerged.get(path).ok_or("冲突已不存在，请刷新。")?;
+    if now.head != expected.head || expected.unmerged.get(path) != Some(stages) {
         return Err("冲突状态已变化，请刷新。".into());
     }
-    let merged = work_file(git, &file.path)?;
+    if !stages.supported() {
+        return Err("请用 Git 处理符号链接、子模块或复杂冲突。".into());
+    }
+    let merged = work_file(git, path)?;
     let mut cmd = Command::new(&git.settings.conflict_path);
     let args = &git.settings.conflict_args;
     let mut files = vec![("{merged}", merged)];
     let mut exports = Vec::new();
-    let entries = git.text(&["ls-files", "--unmerged", "-z", "--", &file.path])?;
-    for (index, token) in ["{base}", "{local}", "{remote}"].into_iter().enumerate() {
+    for (index, (token, name)) in ["{base}", "{local}", "{remote}"]
+        .into_iter()
+        .zip(stages.objects())
+        .enumerate()
+    {
         if args.contains(token) {
             let stage = (index + 1).to_string();
-            let entry = entries
-                .split_terminator('\0')
-                .filter_map(|s| s.split_once('\t'))
-                .find(|(meta, _)| meta.split_whitespace().nth(2) == Some(stage.as_str()));
-            let name = entry.map(|_| format!(":{stage}:{}", file.path));
-            let copy = snapshot(temp, &stage, &file.path)?;
+            let copy = snapshot(temp, &stage, path)?;
             exports.push((name, copy.clone()));
             files.push((token, copy));
         }
@@ -332,6 +359,7 @@ impl Open {
                 cmd
             }
             Open::Folder => folder(git)?,
+            Open::Reveal(path) => reveal(git, &path)?,
             Open::GitBash => git_bash(git)?,
             Open::Terminal => terminal(git)?,
             Open::Compare(src, file) => {
@@ -341,9 +369,9 @@ impl Open {
                 temp = Some(dir);
                 cmd
             }
-            Open::Conflict(file) => {
+            Open::Conflict(expected, path) => {
                 let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
-                let cmd = conflict(git, &file, &dir)?;
+                let cmd = conflict(git, &expected, &path, &dir)?;
                 temp = Some(dir);
                 cmd
             }

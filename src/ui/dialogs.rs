@@ -110,6 +110,7 @@ pub struct Forms {
     pub merge_mode: git::MergeMode,
     pub stash_oid: String,
     pub discard: Option<git::DiscardPlan>,
+    pub conflict: Option<Box<git::ConflictPlan>>,
     pub stash_message: String,
     stash: stash::Form,
     restore_index: bool,
@@ -170,26 +171,63 @@ pub fn show(ui: &mut Ui<'_>, s: &mut State) {
             }
         });
     });
-    ui.dialog("conflict")
-        .title("标记冲突已解决")
-        .children(|ui| {
-            if let Some(file) = s.selected_file().cloned() {
-                ui.text(file.label()).w_fill().font_medium();
-                ui.text("请确认已在外部编辑器中解决冲突。继续将暂存此文件当前的内容。")
-                    .w_fill();
-                if buttons(
-                    ui,
-                    "conflict",
-                    "已解决并暂存",
-                    file.code != 'U' || s.locked(),
-                ) {
-                    s.request(Job::Write(Action::Stage {
-                        file: Some(file),
-                        add: true,
-                    }));
-                }
+    conflicts(ui, s);
+}
+
+fn conflicts(ui: &mut Ui<'_>, s: &mut State) {
+    use git::ConflictOp::*;
+    ui.dialog("resolved").title("已解决的冲突").children(|ui| {
+        let status = s.repo.status.clone();
+        let paths: Vec<_> = status.resolved.keys().collect();
+        ui.text("以下文件仍有 Git 冲突记录，包含与 HEAD 相同的解决结果。")
+            .w_fill();
+        ui.list(paths.len())
+            .fill()
+            .h((paths.len().min(8) * 30) as u32)
+            .row_height(30)
+            .show(|ui, i| {
+                ui.row().fill().gap(8).children(|ui| {
+                    ui.text(paths[i]).w_fill().truncate().selectable();
+                    if ui.button(Unresolve.label()).small().outline().clicked() {
+                        ui.close_dialog("resolved");
+                        s.request(Job::InspectConflict(
+                            status.clone(),
+                            paths[i].clone(),
+                            Unresolve,
+                        ));
+                    }
+                });
+            });
+        if ui.button("关闭").outline().clicked() {
+            ui.close_dialog("resolved");
+        }
+    });
+    if let Some(plan) = &s.forms.conflict {
+        let go = ui.dialog("conflict").title(plan.op().label()).children(|ui| {
+            ui.text(plan.path()).w_fill().selectable().font_medium();
+            if s.repo.current().rebasing {
+                ui.text("正在变基。「我的版本」是变基目标及已重放的提交，「他人版本」是当前正在重放的提交。").text_color(RED).w_fill();
             }
+            let (impact, button) = match plan.op() {
+                Ours | Theirs if plan.deletes() => ("选择的一方已删除此文件。将删除工作区文件并暂存删除结果。", "删除并暂存"),
+                Ours | Theirs => ("将用所选版本覆盖工作区文件并暂存。当前手工修改会丢失。", "覆盖并暂存"),
+                Remerge => ("将覆盖工作区文件，重新生成冲突内容。当前手工修改会丢失，文件仍标记为未解决。", "确认重新合并"),
+                Resolve if plan.deletes() => ("工作区文件已删除。将按删除结果解决冲突并暂存。", "确认暂存删除"),
+                Resolve => ("请确认已处理所有冲突标记。将暂存此文件当前的内容。", "已解决并暂存"),
+                Unresolve => ("将恢复原来的未合并索引，保留工作区当前内容。仅在暂存区的解决结果会丢失，请先备份。", "恢复冲突"),
+            };
+            ui.text(impact).w_fill();
+            buttons(ui, "conflict", button, s.locked())
         });
+        if go == Some(true)
+            && let Some(plan) = s.forms.conflict.take()
+        {
+            s.request(Job::Write(Action::Conflict(plan)));
+        }
+        if !ui.is_dialog_open("conflict") {
+            s.forms.conflict = None;
+        }
+    }
 }
 
 fn directory_name(url: &str) -> &str {

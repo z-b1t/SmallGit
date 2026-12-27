@@ -286,12 +286,12 @@ fn external_comparison_uses_selected_versions_and_conflicts_pass_separate_argume
     ])
     .unwrap();
     assert!(g.read(&["merge", "--no-edit", "feature"]).is_err());
-    let conflict = g.status().unwrap().work[0].clone();
+    let conflict = g.status().unwrap();
     let v = Arc::make_mut(&mut g.settings);
     v.conflict_path = "test.exe".into();
     v.conflict_args = "--wait\n{base}\n{local}\n{remote}\n--output={merged}".into();
     let dir = tempfile::tempdir().unwrap();
-    let command = external::conflict(&g, &conflict, &dir).unwrap();
+    let command = external::conflict(&g, &conflict, path, &dir).unwrap();
     let args: Vec<_> = command.get_args().collect();
     assert_eq!(args.len(), 5);
     assert_eq!(args[0], "--wait");

@@ -1,5 +1,6 @@
 mod actions;
 mod blob;
+mod conflict;
 pub use blob::EXTERNAL_BYTES;
 mod discard;
 mod identity;
@@ -13,6 +14,7 @@ mod status;
 use crate::graph;
 pub use crate::settings::{MergeMode, PullMode};
 pub use actions::{Action, CommitOptions, Network, StashScope};
+pub use conflict::{ConflictOp, ConflictPlan, Stages};
 pub use discard::DiscardBatch;
 pub use identity::Identity;
 pub use network::{PullOptions, PushBranch, RemoteUrl};

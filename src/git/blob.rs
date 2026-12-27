@@ -72,6 +72,10 @@ fn valid_oid(s: &str) -> bool {
 }
 
 impl Git {
+    pub(super) fn check_blobs(&self, ids: &[String]) -> Result<()> {
+        self.blobs(ids, false).map(|_| ())
+    }
+
     // Query metadata in a single process. NUL-separated input preserves paths
     // containing spaces or newlines. The output has only ASCII IDs and sizes.
     fn blobs(&self, specs: &[String], warm: bool) -> Result<Vec<Blob>> {

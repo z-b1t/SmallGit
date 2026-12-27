@@ -248,6 +248,38 @@ fn batch(ui: &mut Ui<'_>, s: &mut State, src: &Source, view: &FileView, chosen: 
         }
     }
 }
+fn conflict_menu(
+    ui: &mut Ui<'_>,
+    status: &Arc<git::Status>,
+    file: &File,
+    external: &mut Option<external::Open>,
+) -> Option<git::ConflictOp> {
+    use git::ConflictOp::*;
+    let mut choice = None;
+    ui.submenu("解决冲突").children(|ui| {
+        let stages = status.unmerged.get(&file.path).filter(|v| v.supported());
+        let active = file.code == 'U' && stages.is_some();
+        if ui.menu_item("打开外部合并工具").disabled(!active).clicked() {
+            *external = Some(external::Open::Conflict(status.clone(), file.path.clone()));
+        }
+        ui.menu_separator();
+        for op in [Ours, Theirs, Remerge, Resolve, Unresolve] {
+            if op == Remerge {
+                ui.menu_separator();
+            }
+            let enabled = match op {
+                Unresolve => status.resolved.contains_key(&file.path),
+                Remerge => active && stages.is_some_and(git::Stages::both_sides),
+                _ => active,
+            };
+            if ui.menu_item(op.label()).disabled(!enabled).clicked() {
+                choice = Some(op);
+            }
+        }
+    });
+    choice
+}
+
 fn section(ui: &mut Ui<'_>, s: &mut State, source: Source) {
     let count = s.list(&source).len();
     let editable = !matches!(source, Source::History { .. });
@@ -304,6 +336,7 @@ fn section(ui: &mut Ui<'_>, s: &mut State, source: Source) {
     }
     let mut clicked = None;
     let mut stage = None;
+    let mut conflict = None;
     let mut discard = None;
     let mut external = None;
     ui.list(rows)
@@ -328,30 +361,32 @@ fn section(ui: &mut Ui<'_>, s: &mut State, source: Source) {
                 })
                 .when(!selected, |r| r.hover(|t| t.bg(HOVER)))
                 .children(|ui| {
-                    let (_, r) = ui.row().fill().gap(8).children_with_response(|ui| {
-                        if editable {
-                            badge(ui, f.code);
-                            let name = if s.editor.short_paths {
-                                f.path.rsplit('/').next().unwrap_or(&f.path).to_owned()
-                            } else {
-                                f.label()
-                            };
-                            ui.text(name).w_fill().truncate().text_size(13);
-                            return;
-                        }
-                        let color = status_style(f.code);
-                        ui.row()
-                            .size(16, 16)
-                            .center()
-                            .rounded(3)
-                            .bg(WHITE.mix(color, 0.13))
-                            .children(|ui| {
-                                ui.text(f.code).text_size(11).text_color(color).font_bold();
-                            });
-                        ui.text(f.label())
-                            .w_fill()
-                            .truncate()
-                            .text_color(if selected { BLUE } else { INK });
+                    let (_, r) = ui.key(f, |ui| {
+                        ui.row().fill().gap(8).children_with_response(|ui| {
+                            if editable {
+                                badge(ui, f.code);
+                                let name = if s.editor.short_paths {
+                                    f.path.rsplit('/').next().unwrap_or(&f.path).to_owned()
+                                } else {
+                                    f.label()
+                                };
+                                ui.text(name).w_fill().truncate().text_size(13);
+                                return;
+                            }
+                            let color = status_style(f.code);
+                            ui.row()
+                                .size(16, 16)
+                                .center()
+                                .rounded(3)
+                                .bg(WHITE.mix(color, 0.13))
+                                .children(|ui| {
+                                    ui.text(f.code).text_size(11).text_color(color).font_bold();
+                                });
+                            ui.text(f.label())
+                                .w_fill()
+                                .truncate()
+                                .text_color(if selected { BLUE } else { INK });
+                        })
                     });
                     if r.clicked() {
                         clicked = Some(i);
@@ -367,7 +402,14 @@ fn section(ui: &mut Ui<'_>, s: &mut State, source: Source) {
                         if ui.menu_item("查看差异").icon(I::FileCode).clicked() {
                             clicked = Some(i);
                         }
-                        if editable {
+                        if ui
+                            .menu_item("在资源管理器里打开")
+                            .disabled(f.code == 'D')
+                            .clicked()
+                        {
+                            external = Some(external::Open::Reveal(f.path.clone()));
+                        }
+                        if editable && f.code != 'U' {
                             if ui
                                 .menu_item(action)
                                 .icon(if add { I::Plus } else { I::Minus })
@@ -391,12 +433,13 @@ fn section(ui: &mut Ui<'_>, s: &mut State, source: Source) {
                         {
                             external = Some(external::Open::Editor(Some(f.path.clone())));
                         }
-                        if f.code == 'U' {
-                            if ui.menu_item("用冲突工具解决…").clicked() {
-                                external = Some(external::Open::Conflict(f.clone()));
-                            }
-                        } else if ui.menu_item("用外部工具比较").clicked() {
+                        if f.code != 'U' && ui.menu_item("用外部工具比较").clicked() {
                             external = Some(external::Open::Compare(source.clone(), f.clone()));
+                        }
+                        if editable
+                            && let Some(op) = conflict_menu(ui, &s.repo.status, f, &mut external)
+                        {
+                            conflict = Some((f.path.clone(), op));
                         }
                         ui.menu_separator();
                         if ui.menu_item("复制相对路径").icon(I::Copy).clicked() {
@@ -413,13 +456,18 @@ fn section(ui: &mut Ui<'_>, s: &mut State, source: Source) {
         });
     if let Some(tool) = external {
         external::open(ui, s, tool);
+    } else if let Some((path, op)) = conflict {
+        s.request(Job::InspectConflict(s.repo.status.clone(), path, op));
     } else if let Some(i) = discard {
         s.request(Job::Inspect(s.list(&source)[i].clone()));
     } else if let Some(i) = stage {
         let f = s.list(&source)[i].clone();
         if f.code == 'U' {
-            s.choose(source, i);
-            ui.open_dialog("conflict");
+            s.request(Job::InspectConflict(
+                s.repo.status.clone(),
+                f.path,
+                git::ConflictOp::Resolve,
+            ));
         } else {
             s.selected = Some((source, i));
             s.patch = Patch::note("正在更新暂存区…");

@@ -166,6 +166,7 @@ impl App for Desktop {
             "confirm-commit",
             "discard-hunk",
             "conflict",
+            "resolved",
             "clone",
             "merge",
             "abort",

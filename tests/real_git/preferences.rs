@@ -68,6 +68,19 @@ fn pull_rebase_conflicts_keep_index_available_for_resolution() {
     let status = g.status().unwrap();
     assert!(status.head.rebasing);
     assert_eq!(status.conflicts, 1);
+    for (op, expected) in [
+        (ConflictOp::Ours, "incoming"),
+        (ConflictOp::Theirs, "local"),
+    ] {
+        let plan = g.prepare_conflict(&status, "file", op).unwrap();
+        act(&g, Action::Conflict(Box::new(plan)));
+        assert_eq!(g.text(&["show", ":file"]).unwrap(), expected);
+        let undo = g
+            .prepare_conflict(&g.status().unwrap(), "file", ConflictOp::Unresolve)
+            .unwrap();
+        act(&g, Action::Conflict(Box::new(undo)));
+        assert_eq!(g.status().unwrap().unmerged, status.unmerged);
+    }
     write(&g, "file", "resolved");
     act(
         &g,

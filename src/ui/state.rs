@@ -26,6 +26,7 @@ pub enum Job {
     History(Box<git::HistoryQuery>, Focus),
     Clone(String, PathBuf),
     Inspect(File),
+    InspectConflict(Arc<git::Status>, String, git::ConflictOp),
     InspectBatch(Arc<git::Status>, Vec<File>, bool),
     DiscardDiff(File),
     Repository,
@@ -44,7 +45,7 @@ impl Job {
             Self::History(..) | Self::Load(_, _, Focus::Branch) => "读取历史",
             Self::Load(..) => "刷新仓库",
             Self::Clone(..) => "克隆仓库",
-            Self::Inspect(_) | Self::InspectBatch(..) => "核对文件版本",
+            Self::Inspect(_) | Self::InspectConflict(..) | Self::InspectBatch(..) => "核对文件版本",
             Self::DiscardDiff(_) => "读取差异",
             Self::Repository => "读取仓库设置",
             Self::Write(a) => a.label(),
@@ -66,6 +67,7 @@ impl Job {
                 )
                 | Self::History(_, Focus::Keep)
                 | Self::Inspect(_)
+                | Self::InspectConflict(..)
                 | Self::InspectBatch(..)
                 | Self::Repository
                 | Self::Clone(..)
@@ -85,6 +87,7 @@ enum Outcome {
     Loaded(Box<Repo>, Focus),
     History(Box<git::HistoryPage>, Focus),
     Confirm(git::DiscardPlan),
+    Conflict(Box<git::ConflictPlan>),
     Batch(Box<git::DiscardBatch>),
     DiscardDiff(Patch),
     Repository(Box<git::RepositoryConfig>),
@@ -680,7 +683,10 @@ impl State {
         // A read for a modal can interrupt the workspace's first file preview.
         if matches!(
             result,
-            Ok(Outcome::ToolStarted | Outcome::Repository(_) | Outcome::DiscardDiff(_))
+            Ok(Outcome::ToolStarted
+                | Outcome::Repository(_)
+                | Outcome::DiscardDiff(_)
+                | Outcome::Conflict(_))
         ) && self.patch.note == "读取差异…"
             && let Some((source, index)) = self.selected.clone()
         {
@@ -738,6 +744,10 @@ impl State {
             Ok(Outcome::Confirm(plan)) => {
                 self.forms.discard = Some(plan);
                 ui.open_dialog("discard");
+            }
+            Ok(Outcome::Conflict(plan)) => {
+                self.forms.conflict = Some(plan);
+                ui.open_dialog("conflict");
             }
             Ok(Outcome::Repository(config)) => {
                 self.forms.repository = Some((*config).into());
@@ -943,6 +953,9 @@ impl State {
                     .clone_into(&url, &path)
                     .map(|r| Outcome::Loaded(Box::new(r), Focus::New)),
                 Job::Inspect(f) => git.prepare_discard(&f).map(Outcome::Confirm),
+                Job::InspectConflict(status, path, op) => git
+                    .prepare_conflict(&status, &path, op)
+                    .map(|plan| Outcome::Conflict(Box::new(plan))),
                 Job::InspectBatch(status, files, reset) => git
                     .prepare_batch(&status, &files, reset)
                     .map(|plan| Outcome::Batch(Box::new(plan))),
@@ -985,6 +998,7 @@ impl State {
                             | Action::StageMany { .. }
                             | Action::Hunk(..)
                             | Action::Discard(_)
+                            | Action::Conflict(_)
                             | Action::DiscardBatch(_)
                     ) && let Ok(status) = git.status()
                     {

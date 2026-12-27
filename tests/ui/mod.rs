@@ -1,4 +1,5 @@
 mod commit;
+mod conflict;
 mod dialogs;
 mod hunks;
 mod library_panel;

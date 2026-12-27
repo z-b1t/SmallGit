@@ -54,6 +54,7 @@ pub enum Action {
     },
     Configure(Box<super::RepositoryConfig>),
     DiscardBatch(Box<super::DiscardBatch>),
+    Conflict(Box<super::ConflictPlan>),
     Hunk(super::HunkOp, super::Hunk),
     Checkout(Reference),
     StageMany {
@@ -111,6 +112,7 @@ impl Action {
             Self::DeleteRemote { .. } => "删除远程分支",
             Self::Configure(_) => "保存仓库设置",
             Self::DiscardBatch(_) => "丢弃更改",
+            Self::Conflict(plan) => plan.op().label(),
             Self::Hunk(super::HunkOp::Stage, _) => "暂存区块",
             Self::Hunk(super::HunkOp::Unstage, _) => "取消暂存区块",
             Self::Hunk(super::HunkOp::Discard, _) => "丢弃区块",
@@ -220,6 +222,7 @@ impl Git {
             Action::DeleteRemote { remote, target } => self.delete_remote(remote, target)?,
             Action::Configure(config) => self.configure(config)?,
             Action::DiscardBatch(plan) => self.discard_batch(&now, plan)?,
+            Action::Conflict(plan) => self.resolve_conflict(&now, plan)?,
             Action::CreateBranch {
                 branch,
                 revision,

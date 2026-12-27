@@ -1,4 +1,5 @@
 mod branches;
+mod conflict;
 mod dialogs;
 mod files;
 mod history;
