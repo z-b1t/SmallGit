@@ -1,4 +1,5 @@
 mod branches;
+mod dialogs;
 mod files;
 mod history;
 mod preferences;

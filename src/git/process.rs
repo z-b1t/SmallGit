@@ -220,7 +220,7 @@ impl Git {
             cmd.env("GIT_ALLOW_PROTOCOL", "https:ssh:file");
         }
         // stash push -u uses an internal :/ pathspec to clean up the files it saved.
-        // No stash operation accepts a user pathspec here.
+        // Selected stash paths are individually prefixed with :(literal).
         if args.first() != Some(&"stash") {
             cmd.arg("--literal-pathspecs");
         }

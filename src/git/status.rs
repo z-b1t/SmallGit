@@ -273,6 +273,7 @@ impl Git {
                 "status",
                 "--porcelain=v2",
                 "--branch",
+                "--ahead-behind",
                 "--untracked-files=all",
                 "--renames",
                 "-z",

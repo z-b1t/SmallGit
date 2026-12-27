@@ -9,6 +9,8 @@ use std::{
 use tempfile::TempDir;
 
 pub enum Open {
+    Config,
+    Folder,
     Editor(Option<String>),
     Terminal,
     Compare(Source, File),
@@ -74,7 +76,42 @@ fn editor(v: &Settings) -> git::Result<PathBuf> {
     }
 }
 
+fn repo_directory(git: &Git) -> git::Result<PathBuf> {
+    // Git for Windows reports drive:/path. Explorer expects a native path,
+    // without the verbatim prefix produced by canonicalize().
+    let root = std::path::absolute(&git.root).map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    let root = {
+        let path = root.to_str().ok_or("仓库路径编码无效")?;
+        match path.strip_prefix(r"\\?\UNC\") {
+            Some(unc) => PathBuf::from(format!(r"\\{unc}")),
+            None => PathBuf::from(
+                path.strip_prefix(r"\\?\")
+                    .unwrap_or(path)
+                    .replace('/', "\\"),
+            ),
+        }
+    };
+    if !root.is_dir() {
+        return Err(format!("仓库目录不存在或无法访问：{}", root.display()));
+    }
+    Ok(root)
+}
+
+pub(super) fn folder(git: &Git) -> git::Result<Command> {
+    #[cfg(windows)]
+    let exe = find(&["explorer.exe"], &[("SystemRoot", "explorer.exe")])?;
+    #[cfg(target_os = "macos")]
+    let exe = "open";
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let exe = "xdg-open";
+    let mut cmd = Command::new(exe);
+    cmd.arg(repo_directory(git)?);
+    Ok(cmd)
+}
+
 pub(super) fn terminal(git: &Git) -> git::Result<Command> {
+    let root = repo_directory(git)?;
     let v = &git.settings;
     let exe = match v.terminal {
         Terminal::PowerShell => find(
@@ -112,12 +149,19 @@ pub(super) fn terminal(git: &Git) -> git::Result<Command> {
         Terminal::Custom => PathBuf::from(&v.terminal_path),
     };
     let mut cmd = Command::new(exe);
+    cmd.current_dir(&root);
+    #[cfg(windows)]
+    if matches!(v.terminal, Terminal::PowerShell | Terminal::CommandPrompt) {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_CONSOLE: u32 = 0x10;
+        cmd.creation_flags(CREATE_NEW_CONSOLE);
+    }
     match v.terminal {
         Terminal::WindowsTerminal => {
-            cmd.arg("-d").arg(&git.root);
+            cmd.arg("-d").arg(&root);
         }
         Terminal::GitBash => {
-            cmd.arg(format!("--cd={}", git.root.display()));
+            cmd.arg(format!("--cd={}", root.display()));
         }
         Terminal::CommandPrompt => {
             cmd.arg("/D");
@@ -250,6 +294,14 @@ impl Open {
         let v = &git.settings;
         let mut temp = None;
         let mut command = match self {
+            Open::Config => {
+                let path = git
+                    .root
+                    .join(git.text(&["rev-parse", "--git-path", "config"])?);
+                let mut cmd = Command::new(editor(v)?);
+                cmd.arg(path.canonicalize().map_err(|e| e.to_string())?);
+                cmd
+            }
             Open::Editor(file) => {
                 let mut cmd = Command::new(editor(v)?);
                 cmd.arg(match file {
@@ -258,6 +310,7 @@ impl Open {
                 });
                 cmd
             }
+            Open::Folder => folder(git)?,
             Open::Terminal => terminal(git)?,
             Open::Compare(src, file) => {
                 let mut cmd = comparison(v)?;
@@ -273,8 +326,10 @@ impl Open {
                 cmd
             }
         };
+        if command.get_current_dir().is_none() {
+            command.current_dir(&git.root);
+        }
         let mut child = command
-            .current_dir(&git.root)
             .spawn()
             .map_err(|e| format!("无法启动外部工具，请检查设置。{e}"))?;
         thread::spawn(move || {

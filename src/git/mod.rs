@@ -1,19 +1,25 @@
 mod actions;
 mod blob;
 pub use blob::EXTERNAL_BYTES;
+mod discard;
 mod identity;
+mod network;
 mod operations;
 mod patch;
 mod process;
+mod repository;
 mod status;
 
 use crate::graph;
 pub use crate::settings::{MergeMode, PullMode};
-pub use actions::{Action, CommitOptions, Network};
+pub use actions::{Action, CommitOptions, Network, StashScope};
+pub use discard::DiscardBatch;
 pub use identity::Identity;
+pub use network::{PullOptions, PushBranch, RemoteUrl};
 pub use operations::DiscardPlan;
 pub use patch::{Hunk, HunkOp, Patch, Source};
 pub use process::{Git, Result};
+pub use repository::{RemoteEdit, RepositoryConfig};
 pub use status::{File, Head, Status, StatusSummary};
 use std::{collections::HashMap, path::PathBuf};
 
@@ -33,6 +39,11 @@ pub struct Reference {
     destination: Option<(String, String)>,
 }
 impl Reference {
+    pub fn destination(&self) -> Option<(&str, &str)> {
+        self.destination
+            .as_ref()
+            .map(|(remote, name)| (remote.as_str(), name.as_str()))
+    }
     pub fn is_current_branch(&self, head: &Head) -> bool {
         self.group == 0 && self.name == head.branch
     }
@@ -92,6 +103,7 @@ pub struct Repo {
     pub status: std::sync::Arc<Status>,
     pub refs: Vec<Reference>,
     pub remotes: Vec<String>,
+    pub urls: Vec<RemoteUrl>,
     pub log: Vec<Commit>,
     pub scope: Scope,
     pub more: bool,
@@ -296,13 +308,12 @@ impl Git {
         };
         let resolved = (!self.root.join(".git").is_dir()).then(root).transpose()?;
         let git = resolved.as_ref().unwrap_or(self);
-        let (repo, (status, recent_messages), refs, remotes, author) =
+        let (repo, (status, recent_messages), refs, urls, author) =
             std::thread::scope(|threads| {
                 let metadata = threads.spawn(|| git.metadata(budget));
                 let refs = threads.spawn(|| -> Result<_> {
                     let refs = git.refs()?;
-                    let remotes = git.text(&["remote"])?;
-                    Ok((refs, remotes.lines().map(str::to_owned).collect()))
+                    Ok((refs, git.remote_urls()?))
                 });
                 let repo = match &resolved {
                     Some(r) => r.clone(),
@@ -337,7 +348,8 @@ impl Git {
             root: repo.root.clone(),
             status: status.into(),
             refs,
-            remotes,
+            remotes: urls.iter().map(|url| url.name.clone()).collect(),
+            urls,
             log: Vec::new(),
             scope,
             more: false,

@@ -35,7 +35,7 @@ impl FileIndex {
     fn ready(&self, len: usize, query: &str, by_path: bool) -> bool {
         self.view.included.len() == len && self.query == query && self.by_path == by_path
     }
-    fn view(&mut self, files: &[File], search: &str, by_path: bool) -> Arc<FileView> {
+    pub(super) fn view(&mut self, files: &[File], search: &str, by_path: bool) -> Arc<FileView> {
         let query = search.trim().to_lowercase();
         if self.ready(files.len(), &query, by_path) {
             return self.view.clone();
@@ -171,7 +171,7 @@ fn status_style(code: char) -> Color {
         _ => Color::hex(0xb66b00),
     }
 }
-fn badge(ui: &mut Ui<'_>, code: char) {
+pub(super) fn badge(ui: &mut Ui<'_>, code: char) {
     let (color, icon) = match code {
         'M' => (Color::hex(0xffa900), I::Edit),
         'D' => (RED, I::Minus),
@@ -527,7 +527,6 @@ fn hunk_actions(ui: &mut Ui<'_>, hunk: &git::Hunk, staged: bool) -> Option<git::
 fn diff(ui: &mut Ui<'_>, s: &mut State) {
     let editable = s.commit.is_none();
     let mut hide_numbers = s.editor.hide_numbers;
-    let mut operation = None;
     let Some(f) = s.selected_file() else {
         center(
             ui,
@@ -646,6 +645,36 @@ fn diff(ui: &mut Ui<'_>, s: &mut State) {
         &s.commit,
         s.selected.as_ref().map(|v| matches!(v.0, Source::Index)),
     );
+    let in_index = matches!(s.selected, Some((Source::Index, _)));
+    let operation = patch_view(
+        ui,
+        key,
+        f,
+        patch,
+        hide_numbers,
+        editable.then_some(in_index),
+    );
+    s.editor.hide_numbers = hide_numbers;
+    if let Some((op, hunk)) = operation {
+        if op == git::HunkOp::Discard {
+            s.editor.discard = Some(hunk);
+            ui.open_dialog("discard-hunk");
+        } else {
+            s.request(Job::Write(Action::Hunk(op, hunk)));
+        }
+    }
+}
+
+pub(super) fn patch_view(
+    ui: &mut Ui<'_>,
+    key: impl std::hash::Hash,
+    f: &File,
+    patch: &Patch,
+    hide_numbers: bool,
+    staged: Option<bool>,
+) -> Option<(git::HunkOp, git::Hunk)> {
+    let mut operation = None;
+    let editable = staged.is_some();
     ui.key(key, |ui| {
         let view_width = (ui.available_width() - 9.).max(260.);
         let font = cpui::Font::mono(if editable { 12. } else { 13. });
@@ -660,12 +689,11 @@ fn diff(ui: &mut Ui<'_>, s: &mut State) {
                     .show(|ui, i| {
                         let line = &patch.lines[i];
                         if line.kind == '@' {
-                            if editable {
+                            if let Some(in_index) = staged {
                                 let Ok(index) = patch.headers.binary_search(&i) else {
                                     return;
                                 };
                                 let n = index + 1;
-                                let in_index = matches!(s.selected, Some((Source::Index, _)));
                                 ui.row()
                                     .offset(offset, 0)
                                     .w(view_width)
@@ -777,15 +805,7 @@ fn diff(ui: &mut Ui<'_>, s: &mut State) {
             ui.request_repaint();
         }
     });
-    s.editor.hide_numbers = hide_numbers;
-    if let Some((op, hunk)) = operation {
-        if op == git::HunkOp::Discard {
-            s.editor.discard = Some(hunk);
-            ui.open_dialog("discard-hunk");
-        } else {
-            s.request(Job::Write(Action::Hunk(op, hunk)));
-        }
-    }
+    operation
 }
 pub fn staging(ui: &mut Ui<'_>, s: &mut State, width: &mut f32, height: &mut f32) {
     ui.resizable(width)

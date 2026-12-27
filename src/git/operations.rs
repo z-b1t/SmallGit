@@ -1,4 +1,4 @@
-use super::{File, Git, Reference, Repo, Result, Status};
+use super::{File, Git, Reference, Repo, Result, StashScope, Status, actions::checked_paths};
 use std::{fs, path::Path};
 
 /// A confirmation is valid only for this exact index entry and worktree version.
@@ -22,15 +22,18 @@ impl Status {
             && self.head.merge.is_none()
             && !self.head.rebasing
     }
-    pub fn stash_blocker(&self, untracked: bool) -> Option<&'static str> {
+    pub fn stash_blocker(&self, untracked: bool, all: bool) -> Option<&'static str> {
         if self.head.oid.is_empty() {
             Some("首次提交后才能贮藏。")
         } else if self.head.merge.is_some() || self.head.rebasing || self.conflicts != 0 {
             Some("请先完成合并、变基或解决冲突。")
+        } else if all {
+            // Ignored files do not appear in the regular status snapshot.
+            None
         } else if self.clean() {
             Some("工作区干净，没有可贮藏的更改。")
         } else if !untracked && self.staged.is_empty() && self.work.iter().all(|f| f.code == '?') {
-            Some("只有未跟踪文件。勾选上方选项即可贮藏。")
+            Some("只有未跟踪文件，请勾选「未跟踪的文件」。")
         } else {
             None
         }
@@ -57,8 +60,7 @@ impl Status {
 }
 
 impl Git {
-    pub fn clone_into(&self, url: &str, dest: &Path) -> Result<Repo> {
-        let url = url.trim();
+    pub fn validate_url(url: &str) -> Result<()> {
         let invalid = "请输入 HTTPS、SSH 仓库地址或本地仓库的绝对路径。";
         if url.is_empty() || url.starts_with('-') || url.chars().any(char::is_control) {
             return Err(invalid.into());
@@ -88,6 +90,12 @@ impl Git {
         {
             return Err(invalid.into());
         }
+        Ok(())
+    }
+
+    pub fn clone_into(&self, url: &str, dest: &Path) -> Result<Repo> {
+        let url = url.trim();
+        Self::validate_url(url)?;
         let parent = dest
             .parent()
             .filter(|p| dest.is_absolute() && p.is_dir())
@@ -195,19 +203,74 @@ impl Git {
         Ok(())
     }
 
-    pub(super) fn stash(&self, now: &Status, message: &str, untracked: bool) -> Result<()> {
-        if let Some(reason) = now.stash_blocker(untracked) {
+    pub(super) fn stash(&self, now: &Status, message: &str, scope: &StashScope) -> Result<()> {
+        let untracked = match scope {
+            StashScope::Staged(_) => false,
+            StashScope::Selected(files) => files.iter().any(|f| f.code == '?'),
+            StashScope::Work { untracked, all, .. } => *untracked || *all,
+        };
+        let all = matches!(scope, StashScope::Work { all: true, .. });
+        if let Some(reason) = now.stash_blocker(untracked, all) {
             return Err(reason.into());
         }
+        if all
+            && now.clean()
+            && self
+                .read(&[
+                    "ls-files",
+                    "--others",
+                    "--ignored",
+                    "--exclude-standard",
+                    "--directory",
+                    "--no-empty-directory",
+                    "-z",
+                ])?
+                .is_empty()
+        {
+            return Err("没有可贮藏的更改或被忽略的文件。".into());
+        }
         let mut args = vec!["stash", "push"];
-        if untracked {
+        let mut input = None;
+        match scope {
+            StashScope::Staged(index) => {
+                if now.staged.is_empty() || *index != now.index {
+                    return Err("暂存区已变化，请重新核对后贮藏。".into());
+                }
+                args.push("--staged");
+            }
+            StashScope::Selected(files) => {
+                let work: std::collections::HashSet<_> = now.work.iter().collect();
+                if files.is_empty()
+                    || !now.staged.is_empty()
+                    || files.iter().any(|f| !work.contains(f))
+                {
+                    return Err("所选文件或暂存区已变化，请刷新后重新选择。".into());
+                }
+                let mut paths = Vec::new();
+                for path in checked_paths(&now.work, files)? {
+                    // Stash needs its own internal magic pathspecs, so mark only user paths literal.
+                    paths.extend_from_slice(b":(literal)");
+                    paths.extend_from_slice(path.as_bytes());
+                    paths.push(0);
+                }
+                args.extend(["--pathspec-from-file=-", "--pathspec-file-nul"]);
+                input = Some(paths);
+            }
+            StashScope::Work { keep_index, .. } => {
+                if *keep_index {
+                    args.push("--keep-index");
+                }
+            }
+        }
+        if all {
+            args.push("--all");
+        } else if untracked {
             args.push("--include-untracked");
         }
         if !message.trim().is_empty() {
             args.extend(["-m", message.trim()]);
         }
-        self.write(&args, None)?;
-        Ok(())
+        self.write(&args, input)
     }
     pub(super) fn apply_stash(&self, now: &Status, entry: &Reference, index: bool) -> Result<()> {
         if !now.can_apply_stash() {

@@ -240,10 +240,7 @@ pub fn show(ui: &mut Ui<'_>, s: &mut State) {
                     .icon(I::GitBranch)
                     .clicked()
                 {
-                    s.forms.branch_base = Some(c.oid.clone());
-                    s.create = true;
-                    s.branch.clear();
-                    ui.open_dialog("branch");
+                    s.forms.open_branch(ui, Some(&c.oid), None);
                 }
                 ui.menu_separator();
                 if ui.menu_item("复制完整提交 ID").icon(I::Copy).clicked() {
