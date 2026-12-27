@@ -234,7 +234,7 @@ fn external_tools_use_native_paths_for_the_active_repository() {
     for expected in [other, g.root] {
         let mut active = Git::new(w.app.state.repo.root.clone());
         let cfg = Arc::make_mut(&mut active.settings);
-        cfg.terminal = gittools::settings::Terminal::Custom;
+        cfg.terminal = smallgit::settings::Terminal::Custom;
         cfg.terminal_path = "test-terminal.exe".to_owned();
         let cmd = external::folder(&active).unwrap();
         assert_eq!(cmd.get_args().collect::<Vec<_>>(), [expected.as_os_str()]);

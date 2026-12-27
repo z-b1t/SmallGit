@@ -120,7 +120,7 @@ fn line_numbers_restart_at_each_hunk() {
 
 #[test]
 fn wide_graph_keeps_lane_positions_after_merges_and_page_breaks() {
-    use gittools::graph::Layout;
+    use smallgit::graph::Layout;
     let mut commits: Vec<_> = (0..120)
         .map(|i| Commit {
             oid: format!("commit-{i}"),

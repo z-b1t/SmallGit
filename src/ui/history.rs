@@ -1,6 +1,6 @@
 use super::*;
 use cpui::Rect;
-use gittools::{git::Commit, graph::VISIBLE};
+use smallgit::{git::Commit, graph::VISIBLE};
 
 fn ink(i: usize) -> Color {
     [

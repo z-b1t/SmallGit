@@ -1,18 +1,18 @@
 use super::*;
-use gittools::settings::Settings;
+use smallgit::settings::Settings;
 use std::sync::Arc;
 
 #[test]
 fn global_identity_uses_separate_config() {
     // Only the child process sees an overridden global file. No shared environment mutation.
     let tmp = Fixture::new();
-    if std::env::var_os("GITTOOLS_TEST_CONFIG_DIR").is_none() {
+    if std::env::var_os("SMALLGIT_TEST_CONFIG_DIR").is_none() {
         let result = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
                 "preferences::global_identity_uses_separate_config",
             ])
-            .env("GITTOOLS_TEST_CONFIG_DIR", &tmp.0)
+            .env("SMALLGIT_TEST_CONFIG_DIR", &tmp.0)
             .env("GIT_CONFIG_GLOBAL", tmp.0.join("identity-test.gitconfig"))
             .output()
             .unwrap();
@@ -24,7 +24,7 @@ fn global_identity_uses_separate_config() {
         assert!(tmp.0.join("identity-test.gitconfig").is_file());
         return;
     }
-    let dir = PathBuf::from(std::env::var_os("GITTOOLS_TEST_CONFIG_DIR").unwrap());
+    let dir = PathBuf::from(std::env::var_os("SMALLGIT_TEST_CONFIG_DIR").unwrap());
     assert!(dir.starts_with(std::env::temp_dir()));
     let file = dir.join("identity-test.gitconfig");
     assert_eq!(

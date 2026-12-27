@@ -26,7 +26,7 @@ fn fixture() -> (Fixture, Git) {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let path = std::env::temp_dir().join(format!(
-        "gittools-ui-{}-{}",
+        "smallgit-ui-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
@@ -200,7 +200,7 @@ impl WindowTest {
         self.settle();
     }
     fn screenshot(&self, name: &str) {
-        if std::env::var_os("GITTOOLS_SCREENSHOTS").is_none() {
+        if std::env::var_os("SMALLGIT_SCREENSHOTS").is_none() {
             return;
         }
         let shot = self.screen.snapshot();

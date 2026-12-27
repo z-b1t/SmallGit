@@ -14,7 +14,7 @@ pub fn top(ui: &mut Ui<'_>, state: &mut View) {
         .children(|ui| {
             ui.row().gap(6).children(|ui| {
                 ui.icon(I::GitBranch).size(18);
-                ui.text("GitTools").font_bold().text_size(14);
+                ui.text("SmallGit").font_bold().text_size(14);
             });
             for menu in ["文件", "编辑", "查看", "仓库", "操作", "工具", "帮助"] {
                 ui.text(menu);

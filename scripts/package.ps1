@@ -12,12 +12,12 @@ try {
     $metadata = cargo @cargoOptions metadata --format-version 1 --locked --filter-platform x86_64-pc-windows-msvc
     if ($LASTEXITCODE -ne 0) { throw 'Could not read dependency metadata' }
     $project = $metadata | ConvertFrom-Json -AsHashtable
-    $exe = Join-Path $project.target_directory 'release/gittools.exe'
+    $exe = Join-Path $project.target_directory 'release/smallgit.exe'
     $staging = Join-Path $project.target_directory ('packages/package-' + [guid]::NewGuid().ToString('N'))
     $licenses = Join-Path $staging 'licenses'
     New-Item -ItemType Directory -Path $licenses | Out-Null
-    Copy-Item -LiteralPath $exe -Destination (Join-Path $staging 'GitTools.exe')
-    foreach ($path in 'README.md', 'LICENSE', 'assets/gittools.png', 'docs/usage.md', 'docs/screenshots') {
+    Copy-Item -LiteralPath $exe -Destination (Join-Path $staging 'SmallGit.exe')
+    foreach ($path in 'README.md', 'LICENSE', 'assets/smallgit.png', 'docs/usage.md', 'docs/screenshots') {
         $destination = Join-Path $staging $path
         [void][System.IO.Directory]::CreateDirectory((Split-Path -Parent $destination))
         Copy-Item -LiteralPath $path -Destination $destination -Recurse
@@ -39,9 +39,9 @@ try {
     $index | Set-Content -LiteralPath (Join-Path $licenses 'dependencies.txt') -Encoding utf8
     $dist = Join-Path $root 'dist'
     New-Item -ItemType Directory -Path $dist -Force | Out-Null
-    $archive = Join-Path $dist 'GitTools-Windows-x64.zip'
+    $archive = Join-Path $dist 'SmallGit-Windows-x64.zip'
     Compress-Archive -Path (Join-Path $staging '*') -DestinationPath $archive -Force
-    Copy-Item -LiteralPath $exe -Destination (Join-Path $root 'GitTools.exe') -Force
+    Copy-Item -LiteralPath $exe -Destination (Join-Path $root 'SmallGit.exe') -Force
     Get-Item -LiteralPath $archive | Select-Object FullName,Length
 } finally {
     Pop-Location

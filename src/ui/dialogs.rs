@@ -145,7 +145,7 @@ pub fn show(ui: &mut Ui<'_>, s: &mut State) {
         });
     clone_repo(ui, s);
     operations(ui, s);
-    ui.dialog("about").title("GitTools").children(|ui| {
+    ui.dialog("about").title("SmallGit").children(|ui| {
         ui.text(concat!("本地 Git 客户端  ·  ", env!("CARGO_PKG_VERSION")))
             .font_semibold();
         ui.text("使用系统 Git 读取和写入仓库。右键点击分支、提交或文件可查看相关操作。")

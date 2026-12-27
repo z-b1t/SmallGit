@@ -238,7 +238,7 @@ fn menus(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
                 ("丢弃更改…", Discard),
             ],
         );
-        menu(ui, s, "帮助", &[("关于 GitTools", About)]);
+        menu(ui, s, "帮助", &[("关于 SmallGit", About)]);
         let (_, settings) = ui
             .row()
             .px(9)
@@ -746,7 +746,7 @@ pub fn footer(ui: &mut Ui<'_>, s: &State) {
                         .text_color(RED);
                 }
             } else {
-                ui.text("GitTools");
+                ui.text("SmallGit");
             }
             ui.spacer();
             if let Some(label) = s.busy_label() {

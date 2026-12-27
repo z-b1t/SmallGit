@@ -127,9 +127,34 @@ impl Default for Library {
             None
         } else {
             std::env::var_os("LOCALAPPDATA")
-                .map(|base| PathBuf::from(base).join("GitTools/recent.txt"))
+                .map(|base| data_dir(Path::new(&base)).join("recent.txt"))
         };
         Self::load(file)
+    }
+}
+
+pub(super) fn data_dir(base: &Path) -> PathBuf {
+    let dir = base.join("SmallGit");
+    let legacy = base.join("GitTools");
+    if dir.exists() || !legacy.is_dir() {
+        return dir;
+    }
+
+    // Publish the three files together so a failed import can be retried on startup.
+    let import = || -> std::io::Result<()> {
+        let staging = tempfile::tempdir_in(base)?;
+        for name in ["recent.txt", "settings.toml", "tabs.txt"] {
+            let source = legacy.join(name);
+            if source.try_exists()? {
+                fs::copy(source, staging.path().join(name))?;
+            }
+        }
+        fs::rename(staging.path(), &dir)
+    };
+    if import().is_ok() || dir.is_dir() {
+        dir
+    } else {
+        legacy
     }
 }
 

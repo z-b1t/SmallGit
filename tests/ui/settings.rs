@@ -93,7 +93,7 @@ fn preferences_on_home_and_in_repo_apply_cancel_and_restart() {
 
 #[test]
 fn settings_navigation_and_actions_stay_in_place_on_resize_and_scroll() {
-    use gittools::settings::{Compare, Editor, Terminal};
+    use smallgit::settings::{Compare, Editor, Terminal};
     let (tmp, g) = fixture();
     let exe = tmp
         .0
@@ -304,7 +304,7 @@ fn external_comparison_uses_selected_versions_and_conflicts_pass_separate_argume
     );
     assert_eq!(g.status().unwrap().conflicts, 1);
     let config = Arc::make_mut(&mut g.settings);
-    config.terminal = gittools::settings::Terminal::Custom;
+    config.terminal = smallgit::settings::Terminal::Custom;
     config.terminal_path = "My Terminal.exe".into();
     assert_eq!(
         external::terminal(&g).unwrap().get_program(),

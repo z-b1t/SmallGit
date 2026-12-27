@@ -1,5 +1,33 @@
 use super::*;
 
+#[test]
+fn imports_legacy_data_once_without_overwriting_either_profile() {
+    let base = tempfile::tempdir().unwrap();
+    let dir = base.path().join("SmallGit");
+    let legacy = base.path().join("GitTools");
+    assert_eq!(library::data_dir(base.path()), dir);
+
+    fs::create_dir(&legacy).unwrap();
+    let files = ["recent.txt", "settings.toml", "tabs.txt"];
+    for name in files {
+        fs::write(legacy.join(name), name).unwrap();
+    }
+    fs::write(legacy.join("unrelated.txt"), "ignored").unwrap();
+    assert_eq!(library::data_dir(base.path()), dir);
+    for name in files {
+        assert_eq!(fs::read_to_string(dir.join(name)).unwrap(), name);
+    }
+    assert!(!dir.join("unrelated.txt").exists());
+
+    fs::write(dir.join("tabs.txt"), "").unwrap();
+    assert_eq!(library::data_dir(base.path()), dir);
+    assert_eq!(fs::read_to_string(dir.join("tabs.txt")).unwrap(), "");
+    assert_eq!(
+        fs::read_to_string(legacy.join("tabs.txt")).unwrap(),
+        "tabs.txt"
+    );
+}
+
 fn window(root: Option<PathBuf>) -> WindowTest {
     let mut w = WindowTest {
         app: Desktop::new(root),
@@ -64,7 +92,7 @@ fn quick_open_persists_more_than_eight_and_distinguishes_paths() {
     let other = dir.join("TapTap");
     g.read(&["init", "-q", "-b", "dev", other.to_str().unwrap()])
         .unwrap();
-    let storage = tmp.0.join("GitTools/recent.txt");
+    let storage = tmp.0.join("SmallGit/recent.txt");
     let mut lib = library::Library::load(Some(storage.clone()));
     for i in 0..10 {
         lib.remember(&Repo {

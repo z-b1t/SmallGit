@@ -982,20 +982,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "gittools"
-version = "0.5.2"
-dependencies = [
- "cpui",
- "miniz_oxide 0.9.1",
- "png",
- "serde",
- "tempfile",
- "toml",
- "windows-sys 0.61.2",
- "winresource",
-]
-
-[[package]]
 name = "harfrust"
 version = "0.16.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2112,6 +2098,20 @@ name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
+
+[[package]]
+name = "smallgit"
+version = "0.5.2"
+dependencies = [
+ "cpui",
+ "miniz_oxide 0.9.1",
+ "png",
+ "serde",
+ "tempfile",
+ "toml",
+ "windows-sys 0.61.2",
+ "winresource",
+]
 
 [[package]]
 name = "smallvec"

@@ -14,15 +14,15 @@ mod tabs;
 mod tests;
 
 use cpui::{App, Bitmap, Color, IconName as I, Key, Options, Shortcut, Theme, Ui};
-use gittools::git::{self, Action, File, Git, Network, Patch, Repo, Scope, Source};
-use gittools::settings::Settings;
+use smallgit::git::{self, Action, File, Git, Network, Patch, Repo, Scope, Source};
+use smallgit::settings::Settings;
 use state::{Focus, Job, State};
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
 use tabs::Tabs;
 
 static APP_ICON: LazyLock<Bitmap> = LazyLock::new(|| {
-    Bitmap::from_png(include_bytes!("../../assets/gittools.png")).expect("无法解码 GitTools 图标")
+    Bitmap::from_png(include_bytes!("../../assets/smallgit.png")).expect("无法解码 SmallGit 图标")
 });
 
 const WHITE: Color = Color::hex(0xffffff);
@@ -210,12 +210,12 @@ impl App for Desktop {
         self.focused = focused;
         let title = if s.ready() && !s.restoring() {
             format!(
-                "{}  ·  {}  —  GitTools",
+                "{}  ·  {}  —  SmallGit",
                 s.repo.name(),
                 s.repo.current().label()
             )
         } else {
-            "GitTools".to_owned()
+            "SmallGit".to_owned()
         };
         ui.set_title(&title);
         chrome::menu_bar(ui, s, &mut self.tabs);
@@ -313,7 +313,7 @@ impl App for Desktop {
             chrome::progress(ui, s);
         }
         self.tabs.preload(ui, s);
-        ui.dialog("exit").title("退出 GitTools").children(|ui| {
+        ui.dialog("exit").title("退出 SmallGit").children(|ui| {
             let count = self.tabs.drafts(s);
             if count > 0 {
                 ui.text(format_args!(
@@ -361,7 +361,7 @@ impl App for Desktop {
 }
 
 pub(super) fn run(path: Option<PathBuf>) -> Result<(), cpui::Error> {
-    let options = Options::new("GitTools")
+    let options = Options::new("SmallGit")
         .icon(APP_ICON.clone())
         .theme(theme())
         .decorations(!cfg!(windows))

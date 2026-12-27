@@ -1,5 +1,5 @@
 use super::*;
-use gittools::settings::{Compare, Editor, Terminal};
+use smallgit::settings::{Compare, Editor, Terminal};
 use std::{
     env, fs,
     path::{Component, Path},

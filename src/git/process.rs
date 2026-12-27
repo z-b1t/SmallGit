@@ -393,13 +393,13 @@ mod tests {
             "--nocapture",
         ])
         .creation_flags(0x08000000)
-        .env("GITTOOLS_TEST_PIPE", mode);
+        .env("SMALLGIT_TEST_PIPE", mode);
         cmd
     }
 
     #[test]
     fn inherited_pipe() {
-        match std::env::var("GITTOOLS_TEST_PIPE").as_deref() {
+        match std::env::var("SMALLGIT_TEST_PIPE").as_deref() {
             Ok("hold") => thread::sleep(Duration::from_secs(5)),
             Ok("parent") => {
                 // This child deliberately outlives its parent and inherits

@@ -1,6 +1,6 @@
 use super::*;
 use git::{Identity, MergeMode, PullMode};
-use gittools::settings::{Compare, Editor, Terminal};
+use smallgit::settings::{Compare, Editor, Terminal};
 use std::{path::Path, sync::mpsc, thread};
 
 pub const MERGE: [(MergeMode, &str); 3] = [
