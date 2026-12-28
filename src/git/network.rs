@@ -7,7 +7,7 @@ pub struct RemoteUrl {
     pub fetch: String,
     pub push: String,
     pub(super) masked_fetch: bool,
-    masked_push: bool,
+    pub(super) masked_push: bool,
 }
 
 pub(super) fn remote_branch<'a>(
@@ -218,6 +218,39 @@ impl Git {
         )
     }
 
+    pub fn branch_status(&self, branch: &str) -> Result<Status> {
+        let branches = self.text(&[
+            "for-each-ref",
+            "--format=%(HEAD)%(refname:strip=2)%00%(objectname)%00%(upstream:short)",
+            &format!("refs/heads/{branch}"),
+        ])?;
+        let current = match branches.lines().find_map(|line| line.strip_prefix('*')) {
+            Some(current) => current,
+            // Detached and unborn HEAD have no current branch in for-each-ref.
+            None => return self.preflight(&["--untracked-files=no", "--ignore-submodules=all"]),
+        };
+        let mut fields = current.split('\0');
+        let mut status = Status::default();
+        status.head.branch = fields.next().unwrap().into();
+        status.head.oid = fields.next().unwrap().into();
+        status.upstream = fields.next().unwrap().into();
+        self.read_markers(&mut status.head)?;
+        Ok(status)
+    }
+
+    pub(super) fn pull_status(&self, mode: PullMode, branch: &str) -> Result<Status> {
+        if mode != PullMode::Rebase {
+            return self.preflight(&["--untracked-files=normal"]);
+        }
+        std::thread::scope(|threads| {
+            let conflicts = threads.spawn(|| self.read(&["ls-files", "--unmerged", "-z"]));
+            let mut status = self.branch_status(branch)?;
+            let entries = conflicts.join().map_err(|_| "读取冲突失败")??;
+            status.conflicts = usize::from(!entries.is_empty());
+            Ok(status)
+        })
+    }
+
     pub(super) fn fetch_pull(
         &self,
         now: &Status,
@@ -241,8 +274,8 @@ impl Git {
         })
     }
 
-    pub fn apply_pull(&self, pull: FetchedPull) -> Result<()> {
-        let now = self.status()?;
+    pub fn apply_pull(&self, pull: FetchedPull) -> Result<Option<Status>> {
+        let now = self.pull_status(pull.options.mode, &pull.head.branch)?;
         if now.head != pull.head {
             return Err("下载期间分支或 HEAD 已变化，已停止拉取。".into());
         }
@@ -269,12 +302,16 @@ impl Git {
         }
         args.extend(["--", &pull.oid]);
         self.write(&args, None)?;
-        if options.mode == PullMode::Rebase && self.status()?.conflicts > 0 {
+        if options.mode != PullMode::Rebase {
+            return Ok(None);
+        }
+        let status = self.status()?;
+        if status.conflicts > 0 {
             return Err(
                 "拉取已完成，自动恢复本地修改时发生冲突。请解决冲突，原修改保留在贮藏中。".into(),
             );
         }
-        Ok(())
+        Ok(Some(status))
     }
 
     pub(super) fn push_branches(
@@ -283,11 +320,21 @@ impl Git {
         branches: &[PushBranch],
         tags: bool,
     ) -> Result<()> {
-        self.check_remote(remote)?;
         if branches.is_empty() && !tags {
             return Err("请选择要推送的分支或标签。".into());
         }
-        let refs = self.refs()?;
+        let refs = std::thread::scope(|threads| {
+            let remote = threads.spawn(|| self.check_remote(remote));
+            let refs = threads.spawn(|| match branches.is_empty() {
+                true => Ok(Vec::new()),
+                false => self.read_refs(&["refs/heads"]),
+            });
+            for row in branches {
+                self.branch_name(&row.destination)?;
+            }
+            remote.join().map_err(|_| "读取远程仓库失败")??;
+            refs.join().map_err(|_| "读取本地分支失败")?
+        })?;
         let mut destinations = HashSet::new();
         let mut args = vec!["push", "--no-force", "--no-follow-tags"];
         if tags {
@@ -302,7 +349,6 @@ impl Git {
                     row.local.name
                 ));
             }
-            self.branch_name(&row.destination)?;
             if !destinations.insert(&row.destination) {
                 return Err("不能将多个分支推送到同一目标。".into());
             }

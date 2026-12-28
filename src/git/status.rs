@@ -262,7 +262,7 @@ impl Git {
     }
 
     pub(super) fn status_with_budget(&self, budget: usize) -> Result<Status> {
-        let mut status = self.scan_status(budget, false)?;
+        let mut status = self.scan_status(budget, false, &[])?;
         let dir = self.read_markers(&mut status.head)?;
         status.index_lock = super::IndexLock::inspect(dir.join("index.lock"));
         // Git can retain resolve-undo even after the merge commit. Never
@@ -274,36 +274,39 @@ impl Git {
     }
 
     pub fn summary(&self) -> Result<StatusSummary> {
-        self.scan_status(usize::MAX, true)
+        self.scan_status(usize::MAX, true, &[])
             .map(|s| StatusSummary::from_status(&s))
     }
 
-    fn scan_status(&self, budget: usize, summary_only: bool) -> Result<Status> {
-        let mut hints = if !summary_only && budget == usize::MAX {
+    pub(super) fn preflight(&self, options: &[&str]) -> Result<Status> {
+        let mut status = self.scan_status(usize::MAX, false, options)?;
+        self.read_markers(&mut status.head)?;
+        Ok(status)
+    }
+
+    fn scan_status(&self, budget: usize, summary_only: bool, options: &[&str]) -> Result<Status> {
+        let mut hints = if !summary_only && budget == usize::MAX && options.is_empty() {
             Hints::status(self)
         } else {
             Hints::default()
         };
-        let (status, hints) = self.stream(
-            &[
-                "status",
-                "--porcelain=v2",
-                "--branch",
-                "--ahead-behind",
-                "--untracked-files=all",
-                "--renames",
-                "-z",
-            ],
-            move |pipe| {
-                let status = parse(
-                    BufReader::with_capacity(64 * 1024, pipe),
-                    budget,
-                    summary_only,
-                    &mut hints,
-                )?;
-                Ok((status, hints))
-            },
-        )?;
+        let mut args = vec!["status", "--porcelain=v2", "--branch", "--renames", "-z"];
+        match options.is_empty() {
+            true => args.extend(["--ahead-behind", "--untracked-files=all"]),
+            false => {
+                args.push("--no-ahead-behind");
+                args.extend_from_slice(options);
+            }
+        }
+        let (status, hints) = self.stream(&args, move |pipe| {
+            let status = parse(
+                BufReader::with_capacity(64 * 1024, pipe),
+                budget,
+                summary_only,
+                &mut hints,
+            )?;
+            Ok((status, hints))
+        })?;
         hints.install(self);
         Ok(status)
     }

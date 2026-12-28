@@ -199,7 +199,34 @@ impl Git {
         expected: &Head,
         action: &Action,
     ) -> Result<Option<super::FetchedPull>> {
-        let now = self.status()?;
+        let now = match action {
+            Action::Push { .. } => self.branch_status(&expected.branch)?,
+            Action::Pull { options, .. } => self.pull_status(options.mode, &expected.branch)?,
+            Action::Remote {
+                kind,
+                remote,
+                branch,
+            } => std::thread::scope(|threads| {
+                let status = threads.spawn(|| match kind {
+                    Network::Pull => self.pull_status(self.settings.pull, &expected.branch),
+                    Network::Push | Network::Fetch => self.branch_status(&expected.branch),
+                });
+                if remote.starts_with('-') || !self.text(&["remote"])?.lines().any(|s| s == remote)
+                {
+                    return Err("远程仓库已变化，请重新选择。".into());
+                }
+                if *kind == Network::Push {
+                    self.branch_name(branch)?;
+                }
+                status.join().map_err(|_| "读取分支失败")?
+            })?,
+            Action::Commit { .. } => {
+                self.preflight(&["--untracked-files=no", "--ignore-submodules=dirty"])?
+            }
+            Action::Stage { file, add } => self.stage_status(file.as_slice(), *add)?,
+            Action::StageMany { files, add } => self.stage_status(files, *add)?,
+            _ => self.status()?,
+        };
         if now.head != *expected {
             return Err("分支或 HEAD 已发生变化，请确认刷新后的仓库再试。".into());
         }
@@ -386,42 +413,33 @@ impl Git {
                 kind,
                 remote,
                 branch,
-            } => {
-                if remote.starts_with('-') || !self.text(&["remote"])?.lines().any(|s| s == remote)
-                {
-                    return Err("远程仓库已变化，请重新选择。".into());
+            } => match kind {
+                Network::Fetch => {
+                    self.write(&["fetch", remote], None)?;
                 }
-                if *kind == Network::Push {
+                Network::Pull => {
+                    return self
+                        .fetch_pull(
+                            &now,
+                            remote,
+                            branch,
+                            super::PullOptions::new(self.settings.pull),
+                        )
+                        .map(Some);
+                }
+                Network::Push => {
                     if now.head.branch.is_empty() || now.head.oid.is_empty() {
                         return Err("请先切换到有提交的本地分支。".into());
                     }
-                    self.branch_name(branch)?;
+                    let spec = format!("refs/heads/{}:refs/heads/{branch}", now.head.branch);
+                    let mut args = vec!["push", "--no-force", "--no-follow-tags"];
+                    if now.upstream.is_empty() {
+                        args.push("--set-upstream");
+                    }
+                    args.extend([remote.as_str(), spec.as_str()]);
+                    self.write(&args, None)?;
                 }
-                match kind {
-                    Network::Fetch => {
-                        self.write(&["fetch", remote], None)?;
-                    }
-                    Network::Pull => {
-                        return self
-                            .fetch_pull(
-                                &now,
-                                remote,
-                                branch,
-                                super::PullOptions::new(self.settings.pull),
-                            )
-                            .map(Some);
-                    }
-                    Network::Push => {
-                        let spec = format!("refs/heads/{}:refs/heads/{branch}", now.head.branch);
-                        let mut args = vec!["push", "--no-force", "--no-follow-tags"];
-                        if now.upstream.is_empty() {
-                            args.push("--set-upstream");
-                        }
-                        args.extend([remote.as_str(), spec.as_str()]);
-                        self.write(&args, None)?;
-                    }
-                }
-            }
+            },
         }
         Ok(None)
     }
@@ -491,6 +509,21 @@ impl Git {
             )?;
         }
         Ok(())
+    }
+    fn stage_status(&self, files: &[File], add: bool) -> Result<Status> {
+        // A tracked modification cannot replace a directory. Other paths
+        // need the full set of rename sources, ancestors and descendants.
+        if let [file] = files
+            && file.code == 'M'
+            && !file.submodule
+            && file.old.is_none()
+        {
+            return self.preflight(&["--untracked-files=no", "--", &file.path]);
+        }
+        if !add {
+            return self.preflight(&["--untracked-files=no"]);
+        }
+        self.status()
     }
     fn stage_many(&self, status: &Status, files: &[File], add: bool) -> Result<()> {
         let current = if add { &status.work } else { &status.staged };

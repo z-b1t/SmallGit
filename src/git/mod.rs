@@ -112,6 +112,7 @@ pub struct Repo {
     pub urls: Vec<RemoteUrl>,
     pub log: Vec<Commit>,
     pub scope: Scope,
+    pub cache_history: bool,
     pub more: bool,
     pub layout: graph::Layout,
 }
@@ -250,12 +251,17 @@ impl Git {
         ))
     }
     fn refs(&self) -> Result<Vec<Reference>> {
+        self.read_refs(&["refs/heads", "refs/tags", "refs/remotes", "refs/stash"])
+    }
+    fn read_refs(&self, prefixes: &[&str]) -> Result<Vec<Reference>> {
         let mut refs = Vec::new();
-        let raw = self.text(&[
-            "for-each-ref","--sort=refname",
+        let mut args = vec![
+            "for-each-ref",
+            "--sort=refname",
             "--format=%(refname)%00%(objectname)%00%(objecttype)%00%(*objectname)%00%(*objecttype)%00%(symref)%00%(upstream)%00%(upstream:remotename)%00%(upstream:remoteref)",
-            "refs/heads","refs/tags","refs/remotes","refs/stash"
-        ])?;
+        ];
+        args.extend_from_slice(prefixes);
+        let raw = self.text(&args)?;
         let mut has_stash = false;
         for line in raw.lines() {
             let p: Vec<_> = line.split('\0').collect();
@@ -321,6 +327,26 @@ impl Git {
         select: impl FnOnce(&std::path::Path) -> Scope,
         budget: usize,
     ) -> Result<Repo> {
+        self.read_repo(select, budget, None, None)
+            .map(|(repo, _)| repo)
+    }
+
+    pub fn refresh(&self, previous: HistoryQuery, status: Option<Status>) -> Result<(Repo, bool)> {
+        self.read_repo(
+            |_| previous.scope.clone(),
+            usize::MAX,
+            Some(&previous),
+            status,
+        )
+    }
+
+    fn read_repo(
+        &self,
+        select: impl FnOnce(&std::path::Path) -> Scope,
+        budget: usize,
+        previous: Option<&HistoryQuery>,
+        status: Option<Status>,
+    ) -> Result<(Repo, bool)> {
         // Resolve the top-level path alongside independent repository reads.
         // Only an ordinary worktree root can use the fast path. Subdirectories
         // and linked worktrees still resolve paths and markers through Git.
@@ -336,31 +362,33 @@ impl Git {
         };
         let resolved = (!self.root.join(".git").is_dir()).then(root).transpose()?;
         let git = resolved.as_ref().unwrap_or(self);
-        let (repo, (status, recent_messages), refs, urls, author) =
-            std::thread::scope(|threads| {
-                let metadata = threads.spawn(|| git.metadata(budget));
-                let refs = threads.spawn(|| -> Result<_> {
-                    let refs = git.refs()?;
-                    Ok((refs, git.remote_urls()?))
-                });
-                let repo = match &resolved {
-                    Some(r) => r.clone(),
-                    None => root()?,
-                };
-                let author = repo
-                    .text(&["var", "GIT_AUTHOR_IDENT"])
-                    .ok()
-                    .and_then(|line| line.rsplit_once("> ").map(|(name, _)| format!("{name}>")))
-                    .unwrap_or_else(|| "未设置 Git 用户名或邮箱".into());
-                let (refs, remotes) = refs.join().map_err(|_| "读取引用失败")??;
-                Ok::<_, String>((
-                    repo,
-                    metadata.join().map_err(|_| "读取仓库信息失败")??,
-                    refs,
-                    remotes,
-                    author,
-                ))
-            })?;
+        let (repo, status, refs, urls, author, modules) = std::thread::scope(|threads| {
+            let status = threads.spawn(|| match status {
+                Some(status) => Ok(status),
+                None => git.status_with_budget(budget),
+            });
+            let refs = threads.spawn(|| git.refs());
+            let urls = threads.spawn(|| git.remote_urls());
+            let modules = threads.spawn(|| git.submodules());
+            let repo = match &resolved {
+                Some(r) => r.clone(),
+                None if previous.is_some() => self.clone(),
+                None => root()?,
+            };
+            let author = repo
+                .text(&["var", "GIT_AUTHOR_IDENT"])
+                .ok()
+                .and_then(|line| line.rsplit_once("> ").map(|(name, _)| format!("{name}>")))
+                .unwrap_or_else(|| "未设置 Git 用户名或邮箱".into());
+            Ok::<_, String>((
+                repo,
+                status.join().map_err(|_| "读取仓库信息失败")??,
+                refs.join().map_err(|_| "读取引用失败")??,
+                urls.join().map_err(|_| "读取远程仓库失败")??,
+                author,
+                modules.join().map_err(|_| "读取子模块失败")?,
+            ))
+        })?;
         let mut scope = select(&repo.root);
         if scope
             .reference
@@ -369,14 +397,18 @@ impl Git {
         {
             scope.reference = None;
         }
-        let (submodules, submodule_error) = match repo.submodules() {
+        let (submodules, submodule_error) = match modules {
             Ok(modules) => (modules, None),
             Err(error) => (Vec::new(), Some(error)),
         };
+        // A shallow boundary or object replacement can change history without moving HEAD.
+        let dir = repo.root.join(".git");
+        let cache_history =
+            dir.is_dir() && !dir.join("shallow").exists() && blob::preview::plain_refs(&dir);
         let mut data = Repo {
             comparison: None,
             author,
-            recent_messages,
+            recent_messages: Vec::new(),
             root: repo.root.clone(),
             status: status.into(),
             refs,
@@ -386,45 +418,60 @@ impl Git {
             urls,
             log: Vec::new(),
             scope,
+            cache_history,
             more: false,
             layout: graph::Layout::default(),
         };
-        let (page, comparison) = std::thread::scope(|threads| {
-            let url = data
-                .push_target()
-                .map(|(remote, branch)| threads.spawn(|| repo.comparison_url(remote, branch)));
+        data.comparison = data.push_target().and_then(|(remote, branch)| {
+            let url = data.urls.iter().find(|u| u.name == remote)?;
+            if url.masked_push || url.push.contains(" · ") {
+                return repo.comparison_url(remote, branch);
+            }
+            Self::github_comparison(&url.push, branch)
+        });
+        if previous.is_some_and(|old| {
+            cache_history
+                && data.root == self.root
+                && data.scope == old.scope
+                && data.status.head == old.status.head
+                && data.status.has_changes() == old.status.has_changes()
+                && data.refs == old.refs
+        }) {
+            return Ok((data, true));
+        }
+        let (page, messages) = std::thread::scope(|threads| {
+            let messages = threads.spawn(|| repo.recent_messages(&data.status.head));
             if budget == usize::MAX && data.status.has_changes() {
                 threads.spawn(|| repo.warm_previews(&data.status));
             }
             let page = repo.history(&data.scope, &data.status, &data.refs, None)?;
-            let comparison = url.and_then(|task| task.join().ok().flatten());
-            Ok::<_, String>((page.ok_or("读取历史失败")?, comparison))
+            Ok::<_, String>((
+                page.ok_or("读取历史失败")?,
+                messages.join().map_err(|_| "读取提交说明失败")??,
+            ))
         })?;
-        data.comparison = comparison;
+        data.recent_messages = messages;
         data.apply_page(page);
-        Ok(data)
+        Ok((data, false))
     }
-    fn metadata(&self, budget: usize) -> Result<(Status, Vec<String>)> {
-        let status = self.status_with_budget(budget)?;
-        let recent_messages = if status.head.oid.is_empty() {
-            Vec::new()
-        } else {
-            let messages = self.read(&[
-                "log",
-                "-10",
-                "--no-show-signature",
-                "--no-notes",
-                "--format=%B",
-                "-z",
-                "HEAD",
-                "--",
-            ])?;
-            String::from_utf8_lossy(&messages)
-                .split_terminator('\0')
-                .map(|s| s.trim_end().to_owned())
-                .collect()
-        };
-        Ok((status, recent_messages))
+    fn recent_messages(&self, head: &Head) -> Result<Vec<String>> {
+        if head.oid.is_empty() {
+            return Ok(Vec::new());
+        }
+        let messages = self.read(&[
+            "log",
+            "-10",
+            "--no-show-signature",
+            "--no-notes",
+            "--format=%B",
+            "-z",
+            &head.oid,
+            "--",
+        ])?;
+        Ok(String::from_utf8_lossy(&messages)
+            .split_terminator('\0')
+            .map(|s| s.trim_end().to_owned())
+            .collect())
     }
     /// A changed ref set or mismatched boundary requires a fresh snapshot.
     pub fn history_page(&self, query: HistoryQuery) -> Result<Option<HistoryPage>> {
