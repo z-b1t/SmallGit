@@ -204,7 +204,19 @@ impl Git {
             && let Ok(meta) = self.root.join(&file.path).symlink_metadata()
         {
             if meta.is_dir() {
-                return Ok(Patch::note("子模块或嵌套仓库，仅显示状态。"));
+                if untracked || !self.root.join(&file.path).join(".git").exists() {
+                    return Ok(Patch::note("嵌套仓库或目录，请在仓库内处理。"));
+                }
+                let diff = self.text(&[
+                    "diff",
+                    "--no-ext-diff",
+                    "--submodule=short",
+                    "--ignore-submodules=none",
+                    "--",
+                    &file.path,
+                ])?;
+                let changes = self.text(&["-C", &file.path, "status", "--short"])?;
+                return Ok(Patch::note(&format!("{diff}\n{changes}")));
             }
             if meta.len() > super::blob::PREVIEW_BYTES {
                 return Ok(Patch::note("工作区文件超过 8 MiB，已跳过预览。"));

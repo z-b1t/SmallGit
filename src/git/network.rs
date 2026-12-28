@@ -209,16 +209,19 @@ impl Git {
         branch: &str,
         options: PullOptions,
     ) -> Result<()> {
-        if let Some(reason) = now.merge_blocker() {
+        if let Some(reason) = now.merge_blocker(options.mode) {
             return Err(reason.into());
         }
         self.branch_name(branch)?;
-        let mut args = vec!["pull", "--no-autostash"];
+        let mut args = vec!["pull"];
         match options.mode {
-            PullMode::FastForwardOnly => args.extend(["--ff-only", "--no-rebase"]),
-            PullMode::Rebase => args.extend(["--ff", "--rebase"]),
+            PullMode::FastForwardOnly => {
+                args.extend(["--ff-only", "--no-rebase", "--no-autostash"])
+            }
+            PullMode::Rebase => args.extend(["--ff", "--rebase", "--autostash"]),
             PullMode::Merge => args.extend([
                 "--no-rebase",
+                "--no-autostash",
                 "--no-edit",
                 if options.no_ff { "--no-ff" } else { "--ff" },
                 if options.commit {
@@ -231,7 +234,13 @@ impl Git {
         }
         let target = format!("refs/heads/{branch}");
         args.extend(["--", remote, &target]);
-        self.write(&args, None)
+        self.write(&args, None)?;
+        if options.mode == PullMode::Rebase && self.status()?.conflicts > 0 {
+            return Err(
+                "拉取已完成，自动恢复本地修改时发生冲突。请解决冲突，原修改保留在贮藏中。".into(),
+            );
+        }
+        Ok(())
     }
 
     pub(super) fn push_branches(

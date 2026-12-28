@@ -197,6 +197,10 @@ impl Form {
                         .text_color(RED)
                         .w_fill();
                 }
+                if plan.has_submodules() {
+                    ui.text("子模块将检出对应提交，内部已跟踪的修改（含已暂存）将永久丢失，未跟踪文件保留。")
+                        .text_color(RED).w_fill();
+                }
                 if untracked > 0 {
                     ui.text(format_args!(
                         "将永久删除 {untracked} 个未跟踪文件，Git 无法恢复这些文件。"

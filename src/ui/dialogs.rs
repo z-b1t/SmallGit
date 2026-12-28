@@ -341,7 +341,7 @@ fn operations(ui: &mut Ui<'_>, s: &mut State) {
         }
         ui.select(&mut s.forms.merge_mode, &preferences::MERGE)
             .w_fill();
-        let blocker = status.merge_blocker();
+        let blocker = status.merge_blocker(git::PullMode::Merge);
         if let Some(reason) = blocker {
             ui.text(reason).w_fill().text_color(RED);
         } else {
@@ -388,11 +388,11 @@ fn operations(ui: &mut Ui<'_>, s: &mut State) {
                 .font_semibold()
                 .w_fill()
                 .selectable();
-            ui.text("将用暂存区的版本恢复这个文件，保留已暂存的内容和其他文件。")
-                .w_fill();
-            ui.text("该文件未暂存的修改将永久丢失。")
-                .w_fill()
-                .text_color(RED);
+            let note = match plan.batch.has_submodules() {
+                true => "子模块将检出父仓库暂存区记录的提交。内部已跟踪的修改（含已暂存）将永久丢失，未跟踪文件保留。",
+                false => "将用暂存区的版本恢复这个文件，保留已暂存的内容和其他文件。该文件未暂存的修改将永久丢失。",
+            };
+            ui.text(note).w_fill().text_color(RED);
             if buttons(ui, "discard", "确认丢弃", s.locked()) {
                 s.request(Job::Write(Action::Discard(plan.clone())));
             }

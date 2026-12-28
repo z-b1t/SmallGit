@@ -216,12 +216,15 @@ fn pull(ui: &mut Ui<'_>, form: &mut Form, repo: &Repo, branches: &[&str]) -> boo
                     ui.checkbox(&mut options.log, "在合并说明中包含被合并的提交信息");
                     ui.checkbox(&mut options.no_ff, "即使可以快进，也创建合并提交");
                 });
-            let (note, color) = if let Some(reason) = repo.status.merge_blocker() {
+            let (note, color) = if let Some(reason) = repo.status.merge_blocker(options.mode) {
                 (reason, RED)
             } else {
                 match options.mode {
                     PullMode::FastForwardOnly => ("分支已分叉时停止拉取。", MUTED),
-                    PullMode::Rebase => ("变基会重写本地提交，请勿变基已推送的更改。", RED),
+                    PullMode::Rebase => (
+                        "变基会重写本地提交，自动贮藏并恢复已跟踪的修改，恢复后可能需要重新暂存。",
+                        RED,
+                    ),
                     PullMode::Merge if !options.commit && !options.no_ff => (
                         "快进时直接更新分支。若要在提交前检查结果，请同时勾选创建合并提交。",
                         MUTED,
@@ -461,7 +464,7 @@ pub(super) fn show(ui: &mut Ui<'_>, s: &mut State) {
                 }
                 blocked |= (!any && !form.tags) || repo.current().rebasing;
             } else if form.kind == Network::Pull {
-                blocked |= repo.status.merge_blocker().is_some()
+                blocked |= repo.status.merge_blocker(form.options.mode).is_some()
                     || !branches.contains(&form.destination.as_str());
             }
             ui.spacer();
