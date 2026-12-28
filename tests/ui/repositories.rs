@@ -1,6 +1,105 @@
 use super::*;
 
 #[test]
+fn submodule_sidebar() {
+    let (_tmp, g) = fixture();
+    let (_source, source) = fixture();
+    source
+        .read(&["commit", "--allow-empty", "-qm", "init"])
+        .unwrap();
+    let path = "assets/bundles/respack/config";
+    let sibling = "assets/bundles/scripts";
+    for module in [sibling, path] {
+        g.read(&[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "--",
+            source.root.to_str().unwrap(),
+            module,
+        ])
+        .unwrap();
+    }
+    g.read(&["commit", "-qm", "add submodules"]).unwrap();
+    g.read(&["submodule", "deinit", "--", sibling]).unwrap();
+    let mut w = WindowTest {
+        app: Desktop::new(Some(g.root.clone())),
+        ctx: Context::new(theme()),
+        screen: Offscreen::new(1240., 780., 1.).unwrap(),
+    };
+    w.wait();
+    let tree = w.ctx.accessibility();
+    let rows = tree
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.role() == Role::TreeItem)
+        .map(|(_, node)| (node.level().unwrap(), node.label().unwrap()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rows,
+        [
+            (0, "assets"),
+            (1, "bundles"),
+            (2, "respack"),
+            (3, "config"),
+            (2, "scripts")
+        ]
+    );
+    w.click_control(Role::Label, "子模块");
+    assert!(
+        !w.ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .any(|(_, n)| n.role() == Role::TreeItem)
+    );
+    w.click_control(Role::Label, "子模块");
+    w.settle();
+    let menu = |w: &mut WindowTest| {
+        let r = w.control_rect(Role::TreeItem, "config", 0);
+        w.context((r.x1 - 28.) as f32, ((r.y0 + r.y1) * 0.5) as f32);
+    };
+    menu(&mut w);
+    w.screenshot("submodule-menu");
+    w.click_control(Role::MenuItem, "删除 config…");
+    w.click_control(Role::Button, "取消");
+    assert!(g.root.join(path).is_dir());
+    menu(&mut w);
+    w.click_control(Role::MenuItem, "更改源 URL…");
+    assert_eq!(
+        w.app.state.forms.submodule_url,
+        w.app.state.repo.submodules[0].url
+    );
+    w.ctx.input.keys.push(Key::SelectAll);
+    w.frame();
+    let url = "https://example.invalid/config.git";
+    w.ctx.input.text.push_str(url);
+    w.frame();
+    w.click_control(Role::Button, "保存");
+    assert_eq!(w.app.state.repo.submodules[0].url, url);
+    g.read(&["add", ".gitmodules"]).unwrap();
+    menu(&mut w);
+    w.click_control(Role::MenuItem, "打开 config");
+    assert_eq!(
+        w.app.state.repo.root.canonicalize().unwrap(),
+        g.root.join(path).canonicalize().unwrap()
+    );
+    assert!(w.app.state.repo.submodules.is_empty());
+    w.click(50., 45.);
+    w.click_control(Role::TreeItem, "config");
+    w.click_control(Role::TreeItem, "config");
+    assert_eq!(w.app.state.repo.name(), "config");
+    w.click(50., 45.);
+    menu(&mut w);
+    w.click_control(Role::MenuItem, "删除 config…");
+    w.click_control(Role::Button, "确认删除");
+    assert_eq!(w.app.state.repo.submodules.len(), 1);
+    assert_eq!(w.app.state.repo.submodules[0].path, sibling);
+    assert!(!g.root.join(path).exists());
+}
+
+#[test]
 fn tabs_and_context_actions() {
     let (tmp, g) = fixture();
     prepare(&g);

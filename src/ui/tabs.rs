@@ -3,8 +3,20 @@ mod preload;
 use super::*;
 use std::{fs, sync::mpsc, thread};
 
+const TAB_COLORS: [(&str, u32); 8] = [
+    ("红色", 0xc43b46),
+    ("橙色", 0xbc520f),
+    ("黄色", 0x956900),
+    ("绿色", 0x21804b),
+    ("青色", 0x007c83),
+    ("蓝色", 0x2866cc),
+    ("紫色", 0x7646bf),
+    ("粉色", 0xb53682),
+];
+
 pub(super) fn parked_bytes(tab: &State) -> usize {
     preload::estimate_bytes(&tab.repo, &tab.patch)
+        + tab.details.info.message.len()
         + tab.files.iter().map(preload::file_bytes).sum::<usize>()
         + (tab.files.capacity() - tab.files.len()) * size_of::<File>()
 }
@@ -119,6 +131,8 @@ pub struct Tabs {
     pub library: library::Library,
     other: Vec<State>,
     active: usize,
+    grab_x: f32,
+    dragged: Option<PathBuf>,
     next: Option<usize>,
     close: Option<usize>,
     closing_active: bool,
@@ -142,6 +156,8 @@ impl Tabs {
             library,
             other: Vec::new(),
             active: 0,
+            grab_x: 0.,
+            dragged: None,
             next: None,
             close: None,
             closing_active: false,
@@ -553,68 +569,118 @@ impl Tabs {
         }
     }
     pub fn strip(&mut self, ui: &mut Ui<'_>, current: &mut State) {
+        const INSET: f32 = 9.;
+        let mut moved = None;
+        let mut recolor = None;
         let count = self.other.len() + 1;
         let visible = (((ui.window_size().0 - 100.) / 138.) as usize)
             .max(1)
             .min(count);
-        let first = (self.active + 1).saturating_sub(visible);
+        let first = ui.local(("first-tab", &current.repo.root, count, visible), || {
+            (self.active + 1).saturating_sub(visible)
+        });
         let width = ((ui.window_size().0 - 100.) / visible as f32).min(204.);
         ui.row()
             .h(TAB_HEIGHT)
             .w_fill()
-            .px(9)
+            .px(INSET)
             .gap(4)
             .bg(HEADER)
             .children(|ui| {
-                for i in first..first + visible {
+                let (_, strip) = ui
+                    .row()
+                    .size(width * visible as f32 - 4., 28)
+                    .self_end()
+                    .children_with_response(|_| {});
+                let released = ui.input().released && !ui.input().cancel;
+                if !ui.is_dragging() && !released {
+                    self.dragged = None;
+                }
+                let range = first..first + visible;
+                let (from, position) = match (&self.dragged, ui.pointer()) {
+                    (Some(root), Some((x, _))) => (
+                        self.index_of(current, root).filter(|i| range.contains(i)),
+                        ((x - strip.rect().x - self.grab_x) / width)
+                            .clamp(0., (visible - 1) as f32),
+                    ),
+                    _ => (None, 0.),
+                };
+                let to = position.round() as usize;
+                if let Some(i) = from
+                    && released
+                {
+                    moved = Some((i, first + to));
+                }
+                let others = range.filter(|&i| Some(i) != from);
+                let spring = cpui::Spring::critically_damped().frequency(40.);
+                for (n, i) in others.chain(from).enumerate() {
                     let active = i == self.active;
                     let repo = &self.at(current, i).repo;
                     let loading = current.tab_target().is_some_and(|p| p == &repo.root);
-                    let color = if active { INK } else { WHITE };
-                    let mut close = false;
-                    let mut switch = false;
-                    ui.row()
-                        .h(28)
-                        .w(width - 4.)
-                        .self_end()
-                        .px(7)
-                        .gap(3)
-                        .bg(if active {
-                            PANEL
-                        } else {
-                            HEADER.mix(WHITE, 0.10)
-                        })
-                        .rounded_t(4)
-                        .children(|ui| {
-                            let (_, tab) = ui.row().fill().gap(7).children_with_response(|ui| {
-                                if loading {
-                                    ui.spinner().size(15).aria_label("更新仓库");
-                                } else {
-                                    ui.icon(I::FolderOpen).size(15).text_color(if active {
-                                        BLUE
-                                    } else {
-                                        WHITE
-                                    });
-                                }
-                                ui.text(repo.name())
-                                    .font_semibold()
-                                    .text_color(color)
-                                    .w_fill()
-                                    .truncate();
-                            });
-                            switch = tab.clicked();
-                            let (_, x) = ui
-                                .row()
-                                .size(18, 18)
-                                .center()
-                                .rounded(3)
-                                .hover(|r| r.bg(if active { LINE } else { BLUE }))
-                                .children_with_response(|ui| {
-                                    ui.icon(I::Close).size(13).text_color(color);
-                                });
-                            close = x.clicked();
-                        });
-                    if switch {
+                    let held = Some(i) == from;
+                    let key = (first, count, &repo.root);
+                    let offset = match held {
+                        true => ui.snap_spring(key, position),
+                        false => ui.spring_with(
+                            key,
+                            (n + usize::from(from.is_some() && n >= to)) as f32,
+                            spring,
+                        ),
+                    };
+                    let color = self.library.tab_color(&repo.root);
+                    let (background, icon) = match (color, active) {
+                        (Some(c), true) => (c.mix(WHITE, 0.76), c),
+                        (Some(c), false) => (c, WHITE),
+                        (None, true) => (PANEL, BLUE),
+                        (None, false) => (HEADER.mix(WHITE, 0.10), WHITE),
+                    };
+                    let (close, tab) = ui.key(&repo.root, |ui| {
+                        ui.row()
+                            .absolute()
+                            .left(INSET + offset * width)
+                            .bottom(0)
+                            .size(width - 4., 28)
+                            .px(7)
+                            .gap(3)
+                            .bg(background)
+                            .rounded_t(4)
+                            .when(held, |r| r.shadow_md())
+                            .children_with_response(|ui| {
+                                tab_contents(ui, repo, active, loading, icon)
+                            })
+                    });
+                    ui.context_menu(&tab).children(|ui| {
+                        ui.menu_label("标签颜色");
+                        for (name, rgb) in TAB_COLORS {
+                            let mut theme = ui.theme();
+                            theme.foreground = Color::hex(rgb);
+                            let mark = match color == Some(theme.foreground) {
+                                true => I::Check,
+                                false => I::Circle,
+                            };
+                            if ui.with_theme(theme, |ui| ui.menu_item(name).icon(mark).clicked()) {
+                                recolor = Some((repo.root.clone(), Some(rgb)));
+                            }
+                        }
+                        ui.menu_separator();
+                        if ui
+                            .menu_item("恢复默认颜色")
+                            .disabled(color.is_none())
+                            .clicked()
+                        {
+                            recolor = Some((repo.root.clone(), None));
+                        }
+                    });
+                    if !held && ui.drag_source(&tab, || ()) {
+                        self.dragged = Some(repo.root.clone());
+                    }
+                    if tab.pressed()
+                        && ui.input().pressed
+                        && let Some((x, _)) = ui.pointer()
+                    {
+                        self.grab_x = x - tab.rect().x;
+                    }
+                    if tab.clicked() {
                         self.next = Some(i);
                     }
                     if close && !current.locked() {
@@ -636,7 +702,55 @@ impl Tabs {
                 self.library
                     .toggle_button(ui, I::ChevronDown, "快速打开仓库");
             });
+        if let Some((root, color)) = recolor {
+            if let Err(error) = self.library.set_tab_color(root, color) {
+                ui.toast(format_args!("无法保存标签颜色。{error}"));
+            }
+            ui.request_repaint();
+        }
+        if let Some((from, to)) = moved
+            && from != to
+            && self.close.is_none()
+            && self.next.is_none()
+        {
+            if from == self.active {
+                self.active = to;
+                ui.request_repaint();
+                return;
+            }
+            let tab = self.other.remove(from - usize::from(from > self.active));
+            self.active -= usize::from(from < self.active);
+            self.active += usize::from(to <= self.active);
+            self.other.insert(to - usize::from(to > self.active), tab);
+            ui.request_repaint();
+        }
     }
+}
+
+fn tab_contents(ui: &mut Ui<'_>, repo: &Repo, active: bool, loading: bool, icon: Color) -> bool {
+    let color = if active { INK } else { WHITE };
+    ui.row().fill().gap(7).children(|ui| {
+        if loading {
+            ui.spinner().size(15).aria_label("更新仓库");
+        } else {
+            ui.icon(I::FolderOpen).size(15).text_color(icon);
+        }
+        ui.text(repo.name())
+            .font_semibold()
+            .text_color(color)
+            .w_fill()
+            .truncate();
+    });
+    let (_, close) = ui
+        .row()
+        .size(18, 18)
+        .center()
+        .rounded(3)
+        .hover(|r| r.bg(if active { LINE } else { BLUE }))
+        .children_with_response(|ui| {
+            ui.icon(I::Close).size(13).text_color(color);
+        });
+    close.clicked()
 }
 
 #[cfg(test)]

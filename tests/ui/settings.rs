@@ -7,7 +7,7 @@ fn window(dir: &std::path::Path, root: Option<PathBuf>) -> WindowTest {
             motion: 0.,
             ..theme()
         }),
-        screen: Offscreen::new(960., 620., 1.).unwrap(),
+        screen: Offscreen::with_fonts(960., 620., 1., &fonts()).unwrap(),
     };
     w.wait();
     w
@@ -54,6 +54,7 @@ fn preferences_on_home_and_in_repo_apply_cancel_and_restart() {
     w.settle();
     w.screenshot("settings-diff");
     w.click_control(Role::Switch, "显示行号");
+    w.click_control(Role::Switch, "显示空白字符");
     w.click_control(Role::Switch, "忽略空白字符变化");
     w.settle();
     w.screenshot("settings-diff-changed");
@@ -77,6 +78,7 @@ fn preferences_on_home_and_in_repo_apply_cancel_and_restart() {
     let v = &w.app.state.settings;
     assert_eq!(v.template, "提交说明");
     assert!(v.ignore_space && !v.line_numbers && !v.preload && !v.refresh_focus);
+    assert!(!v.show_spaces && w.app.state.editor.hide_spaces);
     assert!(w.app.state.editor.hide_numbers);
     assert!(
         !fs::read_to_string(tmp.0.join("settings.toml"))

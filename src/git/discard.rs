@@ -9,6 +9,16 @@ pub struct DiscardBatch {
     index: Arc<Vec<u8>>,
     entries: Vec<u8>,
     hashes: Vec<u8>,
+    modules: Vec<Submodule>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Submodule {
+    path: String,
+    target: String,
+    head: super::Head,
+    index: Arc<Vec<u8>>,
+    work: Vec<u8>,
 }
 
 impl DiscardBatch {
@@ -20,6 +30,9 @@ impl DiscardBatch {
     }
     pub fn staged(&self) -> &[File] {
         &self.staged
+    }
+    pub fn has_submodules(&self) -> bool {
+        !self.modules.is_empty()
     }
     fn tracked(&self) -> BTreeSet<&str> {
         self.files
@@ -75,7 +88,74 @@ impl Git {
         self.batch_snapshot(&now, selected, reset)
     }
 
-    fn batch_snapshot(&self, now: &Status, selected: &[File], reset: bool) -> Result<DiscardBatch> {
+    fn submodule_snapshot(&self, path: &str, reset: bool) -> Result<Submodule> {
+        let root = self.root.join(path);
+        if !root.join(".git").exists() {
+            return Err(format!("「{path}」不是已初始化的子模块。"));
+        }
+        let entry = self.text(&["ls-files", "--stage", "--", path])?;
+        if !entry.starts_with("160000 ") {
+            return Err(format!("「{path}」不是已跟踪的子模块。"));
+        }
+        let source = match reset {
+            true => self.text(&["ls-tree", "HEAD", "--", path])?,
+            false => entry,
+        };
+        let target = source
+            .strip_prefix("160000 ")
+            .ok_or("无法恢复新增或类型已改变的子模块。")?
+            .trim_start_matches("commit ")
+            .split_whitespace()
+            .next()
+            .ok_or("无法读取子模块提交。")?;
+        let git = Git {
+            root,
+            ..self.clone()
+        };
+        let status = git.status()?;
+        if status.head.rebasing || status.head.merge.is_some() || status.conflicts > 0 {
+            return Err(format!("请先完成「{path}」中的合并、变基或冲突处理。"));
+        }
+        // Forced checkout can overwrite untracked paths that obstruct the target tree.
+        let others = git.text(&["ls-files", "--others", "-z"])?;
+        if !others.is_empty() {
+            let names = others
+                .split_terminator('\0')
+                .map(|p| p.to_lowercase())
+                .collect::<BTreeSet<_>>();
+            let tree = git.text(&["ls-tree", "-r", "--name-only", "-z", target])?;
+            for name in tree.split_terminator('\0').map(str::to_lowercase) {
+                let prefix = format!("{name}/");
+                if names.contains(&name)
+                    || name
+                        .match_indices('/')
+                        .any(|(i, _)| names.contains(&name[..i]))
+                    || names
+                        .range(prefix.clone()..)
+                        .next()
+                        .is_some_and(|p| p.starts_with(&prefix))
+                {
+                    return Err(format!(
+                        "「{path}」中有未跟踪文件阻挡检出，请先移走冲突文件。"
+                    ));
+                }
+            }
+        }
+        Ok(Submodule {
+            path: path.into(),
+            target: target.into(),
+            head: status.head,
+            index: status.index,
+            work: git.read(&["diff", "--no-ext-diff", "--no-textconv", "--binary", "--"])?,
+        })
+    }
+
+    pub(super) fn batch_snapshot(
+        &self,
+        now: &Status,
+        selected: &[File],
+        reset: bool,
+    ) -> Result<DiscardBatch> {
         if now.conflicts > 0 || now.head.merge.is_some() || now.head.rebasing {
             return Err("请先完成合并或变基、解决冲突。".into());
         }
@@ -84,6 +164,7 @@ impl Git {
             index: now.index.clone(),
             entries: Vec::new(),
             hashes: Vec::new(),
+            modules: Vec::new(),
             staged: if reset {
                 now.staged.clone()
             } else {
@@ -116,6 +197,7 @@ impl Git {
                 .map(|f| f.path.as_str()),
         );
         let mut present = Vec::new();
+        let mut modules = Vec::new();
         let absent: BTreeSet<_> = batch
             .staged
             .iter()
@@ -136,6 +218,9 @@ impl Git {
             }
             let full = self.root.join(path);
             match fs::symlink_metadata(&full) {
+                Ok(meta) if meta.is_dir() && tracked.contains(name) && !absent.contains(name) => {
+                    modules.push(self.submodule_snapshot(name, reset)?);
+                }
                 Ok(meta) if meta.is_file() && !absent.contains(name) => present.push(name),
                 Err(e) if e.kind() == ErrorKind::NotFound && absent.contains(name) => (),
                 _ => {
@@ -156,8 +241,12 @@ impl Git {
                 !entry.is_empty()
                     && !entry.starts_with(b"100644 ")
                     && !entry.starts_with(b"100755 ")
+                    && !(entry.starts_with(b"160000 ")
+                        && modules.iter().any(|m| {
+                            entry.splitn(2, |b| *b == b'\t').nth(1) == Some(m.path.as_bytes())
+                        }))
             }) {
-                return Err("不支持丢弃符号链接或子模块。".into());
+                return Err("不支持丢弃符号链接或未初始化的子模块。".into());
             }
             index_entries.extend(entries);
         }
@@ -166,6 +255,7 @@ impl Git {
             args.extend_from_slice(chunk);
             hashes.extend(self.read(&args)?);
         }
+        batch.modules = modules;
         batch.entries = index_entries;
         batch.hashes = hashes;
         Ok(batch)
@@ -175,7 +265,23 @@ impl Git {
         if self.batch_snapshot(now, &plan.files, plan.reset)? != *plan {
             return Err("文件内容或暂存区已变化，已停止丢弃，请重新核对。".into());
         }
-        let paths = plan.tracked();
+        let mut paths = plan.tracked();
+        for module in &plan.modules {
+            let mut args = vec![
+                "-C",
+                module.path.as_str(),
+                "checkout",
+                "--no-recurse-submodules",
+                "--force",
+            ];
+            if module.target != module.head.oid {
+                args.extend(["--detach", module.target.as_str()]);
+            }
+            self.write(&args, None)?;
+            if !plan.reset {
+                paths.remove(module.path.as_str());
+            }
+        }
         if !paths.is_empty() {
             let mut input = Vec::new();
             for path in paths {
@@ -185,6 +291,7 @@ impl Git {
             let mut args = vec![
                 "restore",
                 "--worktree",
+                "--no-recurse-submodules",
                 "--pathspec-from-file=-",
                 "--pathspec-file-nul",
             ];

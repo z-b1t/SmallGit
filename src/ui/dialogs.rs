@@ -104,12 +104,15 @@ pub struct Forms {
     branch: branch::Form,
     network: Option<network::Dialog>,
     pub repository: Option<repository::Form>,
+    pub submodule: Option<git::Submodule>,
+    pub submodule_url: String,
     pub batch: Option<discard::Form>,
     pub branch_base: Option<String>,
     pub merge: String,
     pub merge_mode: git::MergeMode,
     pub stash_oid: String,
     pub discard: Option<git::DiscardPlan>,
+    pub reverse: Option<Action>,
     pub conflict: Option<Box<git::ConflictPlan>>,
     pub stash_message: String,
     stash: stash::Form,
@@ -175,10 +178,41 @@ pub fn show(ui: &mut Ui<'_>, s: &mut State) {
     ui.dialog("error").title("操作未完成").children(|ui| {
         ui.text(&s.error).text_color(RED).selectable().w_fill();
         ui.row().w_fill().justify_end().children(|ui| {
+            if s.repo.status.index_lock.is_some()
+                && ui
+                    .button("处理残留索引锁…")
+                    .outline()
+                    .disabled(s.locked())
+                    .clicked()
+            {
+                s.error.clear();
+                ui.close_dialog("error");
+                ui.open_dialog("recover-index");
+            }
             if ui.button("关闭").outline().clicked() {
                 ui.close_dialog("error");
             }
         });
+    });
+    ui.dialog("recover-index").title("处理残留索引锁").children(|ui| {
+        if s.locked() {
+            ui.text("正在检查索引锁…");
+            return;
+        }
+        if let Some(lock) = &s.repo.status.index_lock {
+            ui.text(lock.path().to_string_lossy().replace('/', std::path::MAIN_SEPARATOR_STR))
+                .selectable().w_fill();
+            ui.text("确认后会检查 Git 进程和文件占用。检查通过后，将锁文件改名备份，保留暂存区和工作区内容。").w_fill();
+            ui.text(format_args!("同目录备份文件   {}", lock.backup_name())).selectable().w_fill().muted();
+            if buttons(ui, "recover-index", "备份并解除锁定", false) {
+                s.request(Job::Write(Action::RecoverIndexLock(lock.clone())));
+            }
+            return;
+        }
+        ui.text("当前仓库没有发现 index.lock 文件。");
+        if ui.button("关闭").outline().clicked() {
+            ui.close_dialog("recover-index");
+        }
     });
     conflicts(ui, s);
 }
@@ -307,6 +341,80 @@ fn clone_repo(ui: &mut Ui<'_>, s: &mut State) {
 }
 
 fn operations(ui: &mut Ui<'_>, s: &mut State) {
+    if let Some(
+        action @ Action::Reverse {
+            source: Source::History { oid, .. },
+            file,
+            hunk,
+        },
+    ) = &s.forms.reverse
+    {
+        let confirm = ui.dialog("reverse").title(action.label()).children(|ui| {
+            ui.text(file.label()).font_semibold().w_fill().selectable();
+            let target = match (file.code, hunk) {
+                ('A', _) => "新增了这个文件。回滚将删除它".to_owned(),
+                ('D', _) => "删除了这个文件。回滚将恢复它".to_owned(),
+                ('R', _) => "重命名了这个文件。回滚将恢复原路径并撤销该次改动".to_owned(),
+                (_, Some(n)) => format!("对这个文件的改动中，只撤销第 {n} 个区块"),
+                (_, None) => "对这个文件的改动将全部撤销".to_owned(),
+            };
+            ui.text(format!("提交 {} {target}。", git::short(oid)))
+                .w_fill();
+            ui.text("结果保留在工作区，暂存区和提交历史保持不变。")
+                .w_fill();
+            buttons(ui, "reverse", "确认回滚", s.locked())
+        });
+        if confirm == Some(true) {
+            s.request(Job::Write(action.clone()));
+        }
+        if !ui.is_dialog_open("reverse") {
+            s.forms.reverse = None;
+        }
+    }
+    if let Some(target) = &s.forms.submodule {
+        let locked = s.locked();
+        let delete = ui.dialog("delete-submodule").title("删除子模块").children(|ui| {
+            ui.text(&target.path).font_medium().w_fill().selectable();
+            ui.text("将移除本地工作目录，在父仓库暂存子模块删除和 .gitmodules 变更。远端仓库会保留。")
+                .w_fill();
+            buttons(ui, "delete-submodule", "确认删除", locked)
+        });
+        let save = ui
+            .dialog("submodule-url")
+            .title("更改子模块源 URL")
+            .children(|ui| {
+                ui.text(&target.path).font_medium().w_fill().selectable();
+                ui.text_input(&mut s.forms.submodule_url)
+                    .aria_label("源 URL")
+                    .placeholder("输入子模块仓库地址")
+                    .autofocus()
+                    .w_fill();
+                ui.text("将修改 .gitmodules 并同步已初始化的子模块。请在父仓库提交配置变更。")
+                    .w_fill()
+                    .muted();
+                let url = s.forms.submodule_url.trim();
+                buttons(
+                    ui,
+                    "submodule-url",
+                    "保存",
+                    locked || url.is_empty() || url == target.url,
+                )
+            });
+        let action = match (delete, save) {
+            (Some(true), _) => Some(Action::DeleteSubmodule(target.clone())),
+            (_, Some(true)) => Some(Action::SetSubmoduleUrl {
+                target: target.clone(),
+                url: s.forms.submodule_url.trim().into(),
+            }),
+            _ => None,
+        };
+        if let Some(action) = action {
+            s.request(Job::Write(action));
+        }
+        if !ui.is_dialog_open("delete-submodule") && !ui.is_dialog_open("submodule-url") {
+            s.forms.submodule = None;
+        }
+    }
     ui.dialog("merge").title("合并分支").children(|ui| {
         let status = &s.repo.status;
         branch_line(ui, &status.head, "合并到当前分支   ", "");
@@ -350,7 +458,7 @@ fn operations(ui: &mut Ui<'_>, s: &mut State) {
         }
         ui.select(&mut s.forms.merge_mode, &preferences::MERGE)
             .w_fill();
-        let blocker = status.merge_blocker();
+        let blocker = status.merge_blocker(git::PullMode::Merge);
         if let Some(reason) = blocker {
             ui.text(reason).w_fill().text_color(RED);
         } else {
@@ -397,11 +505,11 @@ fn operations(ui: &mut Ui<'_>, s: &mut State) {
                 .font_semibold()
                 .w_fill()
                 .selectable();
-            ui.text("将用暂存区的版本恢复这个文件，保留已暂存的内容和其他文件。")
-                .w_fill();
-            ui.text("该文件未暂存的修改将永久丢失。")
-                .w_fill()
-                .text_color(RED);
+            let note = match plan.batch.has_submodules() {
+                true => "子模块将检出父仓库暂存区记录的提交。内部已跟踪的修改（含已暂存）将永久丢失，未跟踪文件保留。",
+                false => "将用暂存区的版本恢复这个文件，保留已暂存的内容和其他文件。该文件未暂存的修改将永久丢失。",
+            };
+            ui.text(note).w_fill().text_color(RED);
             if buttons(ui, "discard", "确认丢弃", s.locked()) {
                 s.request(Job::Write(Action::Discard(plan.clone())));
             }

@@ -188,6 +188,7 @@ impl Comparison {
                                 file,
                                 &self.patch,
                                 hide_numbers,
+                                self.settings.show_spaces,
                                 None,
                             );
                         } else {

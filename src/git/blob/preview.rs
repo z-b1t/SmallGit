@@ -41,7 +41,7 @@ fn index_token(dir: &Path) -> Option<[u8; 20]> {
 
 // With replacement refs an otherwise immutable ID can refer to different
 // contents. Defer to Git for custom backends and unbounded packed ref lists.
-fn plain_refs(dir: &Path) -> bool {
+pub(in crate::git) fn plain_refs(dir: &Path) -> bool {
     if std::env::var_os("GIT_REPLACE_REF_BASE").is_some()
         || dir.join("refs/replace").try_exists().unwrap_or(true)
         || dir.join("reftable").try_exists().unwrap_or(true)
@@ -307,7 +307,7 @@ impl Git {
             files
                 .iter()
                 .take(32)
-                .filter(|f| !matches!(f.code, '?' | 'U'))
+                .filter(|f| !f.submodule && !matches!(f.code, '?' | 'U'))
                 .flat_map(move |file| source.objects(file).into_iter().flatten())
         })
         .collect();

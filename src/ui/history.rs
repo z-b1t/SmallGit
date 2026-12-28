@@ -236,11 +236,6 @@ pub(super) fn show(ui: &mut Ui<'_>, s: &mut State, columns: &mut Columns) {
                 s.scope(scope, Focus::Keep);
             }
             ui.spacer();
-            if s.repo.more && ui.button("加载更多").small().outline().clicked() {
-                let mut scope = s.repo.scope.clone();
-                scope.count += s.settings.page;
-                s.scope(scope, Focus::Keep);
-            }
             if ui
                 .text_input(&mut s.query)
                 .icon(I::Search)
@@ -267,14 +262,15 @@ pub(super) fn show(ui: &mut Ui<'_>, s: &mut State, columns: &mut Columns) {
     rule(ui);
     let count = s.matches.len() + wip;
     if count == 0 {
-        center(
-            ui,
-            if filtered {
+        let (_, empty) = ui.column().fill().center().children_with_response(|ui| {
+            ui.text(if filtered {
                 "没有匹配的记录"
             } else {
                 "暂无提交记录"
-            },
-        );
+            })
+            .muted();
+        });
+        load_more(ui, s, &empty);
         return;
     }
     let mut selected = None;
@@ -352,5 +348,33 @@ pub(super) fn show(ui: &mut Ui<'_>, s: &mut State, columns: &mut Columns) {
             .map_or(0, |n| n + wip);
         ui.scroll_to_row(&list, row);
         s.jump = false;
+        return;
     }
+    load_more(ui, s, &list);
+}
+
+fn load_more(ui: &mut Ui<'_>, s: &mut State, list: &cpui::Response) {
+    if !s.repo.more {
+        return;
+    }
+    let at_end = ui.is_scrolled_to_end(list);
+    let scrolled = ui.scroll_offset(list) > 0.;
+    let down = list.hovered() && ui.input().scroll > 0.;
+    ui.local_mut(
+        "history-end",
+        || false,
+        |requested| {
+            if !at_end {
+                *requested = false;
+                return;
+            }
+            if s.busy() || (!down && (*requested || !scrolled)) {
+                return;
+            }
+            *requested = true;
+            let mut scope = s.repo.scope.clone();
+            scope.count += s.settings.page;
+            s.scope(scope, Focus::Keep);
+        },
+    );
 }

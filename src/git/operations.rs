@@ -5,8 +5,7 @@ use std::{fs, path::Path};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiscardPlan {
     pub file: File,
-    index: Vec<u8>,
-    content: Option<String>,
+    pub batch: Box<super::DiscardBatch>,
 }
 
 impl File {
@@ -44,18 +43,23 @@ impl Status {
             && self.staged.is_empty()
             && self.work.iter().all(|f| f.code == '?')
     }
-    pub fn merge_blocker(&self) -> Option<&'static str> {
+    pub fn merge_blocker(&self, mode: super::PullMode) -> Option<&'static str> {
         if self.head.rebasing {
-            Some("请先完成当前变基。")
-        } else if self.head.merge.is_some() {
-            Some("当前合并尚未结束，请先完成或中止它。")
-        } else if self.head.branch.is_empty() || self.head.oid.is_empty() {
-            Some("请先切换到有提交的本地分支。")
-        } else if !self.clean() {
-            Some("工作区有本地更改，请先提交或贮藏，包括未跟踪文件。")
-        } else {
-            None
+            return Some("请先完成当前变基。");
         }
+        if self.head.merge.is_some() {
+            return Some("当前合并尚未结束，请先完成或中止它。");
+        }
+        if self.head.branch.is_empty() || self.head.oid.is_empty() {
+            return Some("请先切换到有提交的本地分支。");
+        }
+        if self.conflicts > 0 {
+            return Some("请先解决当前冲突。");
+        }
+        if mode != super::PullMode::Rebase && self.has_changes() {
+            return Some("工作区有本地更改，请先提交或贮藏，包括未跟踪文件。");
+        }
+        None
     }
 }
 
@@ -128,37 +132,20 @@ impl Git {
     }
 
     pub fn prepare_discard(&self, file: &File) -> Result<DiscardPlan> {
-        if !file.can_discard() || !self.status()?.work.contains(file) {
-            return Err("只能丢弃已跟踪的普通文件的未暂存修改。请先刷新。".into());
+        if !file.can_discard() {
+            return Err("请选择已跟踪的未暂存修改。".into());
         }
-        self.discard_snapshot(file)
-    }
-    fn discard_snapshot(&self, file: &File) -> Result<DiscardPlan> {
-        let index = self.read(&["ls-files", "--stage", "-z", "--", &file.path])?;
-        if !(index.starts_with(b"100644 ") || index.starts_with(b"100755 "))
-            || index.iter().filter(|&&b| b == 0).count() != 1
-        {
-            return Err("不支持丢弃目录、符号链接或子模块。".into());
-        }
-        let content = match fs::symlink_metadata(self.root.join(&file.path)) {
-            Ok(m) if m.is_file() && file.code == 'M' => {
-                Some(self.text(&["hash-object", "--no-filters", "--", &file.path])?)
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound && file.code == 'D' => None,
-            _ => return Err("文件类型或状态已变化，请刷新。".into()),
-        };
         Ok(DiscardPlan {
             file: file.clone(),
-            index,
-            content,
+            batch: Box::new(self.batch_snapshot(
+                &self.status()?,
+                std::slice::from_ref(file),
+                false,
+            )?),
         })
     }
     pub(super) fn discard(&self, now: &Status, plan: &DiscardPlan) -> Result<()> {
-        if !now.work.contains(&plan.file) || self.discard_snapshot(&plan.file)? != *plan {
-            return Err("文件内容或暂存区已变化，已停止丢弃。请检查最新差异。".into());
-        }
-        self.write(&["restore", "--worktree", "--", &plan.file.path], None)?;
-        Ok(())
+        self.discard_batch(now, &plan.batch)
     }
 
     pub(super) fn merge(
@@ -167,7 +154,7 @@ impl Git {
         source: &Reference,
         mode: super::MergeMode,
     ) -> Result<()> {
-        if let Some(reason) = now.merge_blocker() {
+        if let Some(reason) = now.merge_blocker(super::PullMode::Merge) {
             return Err(reason.into());
         }
         if !matches!(source.group, 0 | 2)

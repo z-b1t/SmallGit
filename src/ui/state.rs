@@ -22,6 +22,7 @@ pub enum Job {
     Restore(String, Option<PathBuf>),
     Publish(git::Head, Action, Option<String>),
     Load(PathBuf, Scope, Focus),
+    Refresh(Box<git::HistoryQuery>, Focus, Option<Box<git::Status>>),
     Tab(Box<tabs::TabLoad>),
     History(Box<git::HistoryQuery>, Focus),
     Clone(String, PathBuf),
@@ -31,10 +32,19 @@ pub enum Job {
     DiscardDiff(File),
     Repository,
     Write(Action),
+    ApplyPull(git::FetchedPull),
     Files(Source),
     Diff(Source, File),
 }
 impl Job {
+    fn load_focus(&self) -> Option<Focus> {
+        match self {
+            Self::Load(_, _, focus) => Some(*focus),
+            Self::Restore(_, Some(_)) => Some(Focus::New),
+            _ => None,
+        }
+    }
+
     fn label(&self) -> &'static str {
         match self {
             Self::External(_) => "打开外部工具",
@@ -43,11 +53,19 @@ impl Job {
             Self::Publish(..) => "推送本次提交",
             Self::Load(_, _, Focus::New) => "打开仓库",
             Self::History(..) | Self::Load(_, _, Focus::Branch) => "读取历史",
-            Self::Load(..) => "刷新仓库",
+            Self::Load(..) | Self::Refresh(..) => "刷新仓库",
             Self::Clone(..) => "克隆仓库",
             Self::Inspect(_) | Self::InspectConflict(..) | Self::InspectBatch(..) => "核对文件版本",
             Self::DiscardDiff(_) => "读取差异",
             Self::Repository => "读取仓库设置",
+            Self::Write(
+                Action::Pull { .. }
+                | Action::Remote {
+                    kind: Network::Pull,
+                    ..
+                },
+            ) => "下载远程更新",
+            Self::ApplyPull(pull) => pull.label(),
             Self::Write(a) => a.label(),
             Self::Files(_) => "读取文件",
             Self::Diff(..) => "读取差异",
@@ -66,6 +84,7 @@ impl Job {
                     Focus::New | Focus::Keep | Focus::Work | Focus::Restore
                 )
                 | Self::History(_, Focus::Keep)
+                | Self::Refresh(..)
                 | Self::Inspect(_)
                 | Self::InspectConflict(..)
                 | Self::InspectBatch(..)
@@ -74,7 +93,10 @@ impl Job {
         )
     }
     fn writing(&self) -> bool {
-        matches!(self, Self::Write(_) | Self::Publish(..) | Self::Clone(..))
+        matches!(
+            self,
+            Self::Write(_) | Self::ApplyPull(_) | Self::Publish(..) | Self::Clone(..)
+        )
     }
 }
 enum Outcome {
@@ -85,15 +107,18 @@ enum Outcome {
     Committed(git::Result<git::Status>),
     Published(Option<String>),
     Loaded(Box<Repo>, Focus),
+    ReuseHistory(Box<Repo>, Focus),
     History(Box<git::HistoryPage>, Focus),
     Confirm(git::DiscardPlan),
     Conflict(Box<git::ConflictPlan>),
     Batch(Box<git::DiscardBatch>),
     DiscardDiff(Patch),
     Repository(Box<git::RepositoryConfig>),
+    Fetched(git::FetchedPull),
+    Pulled(Option<Box<git::Status>>),
     Changed(Action),
     LocalStatus(&'static str, Box<git::Status>),
-    Files(Vec<File>),
+    Files(Vec<File>, git::CommitDetails),
     Diff(Patch),
 }
 struct Running {
@@ -101,7 +126,7 @@ struct Running {
     show_at: Duration,
     write: bool,
     load: bool,
-    restoring: bool,
+    load_focus: Option<Focus>,
     tab: Option<PathBuf>,
     remote: bool,
     cancel: Arc<AtomicBool>,
@@ -127,7 +152,7 @@ impl TabTask {
             receive,
             cancel: git.cancel.clone(),
             load: true,
-            restoring: false,
+            load_focus: None,
             write: false,
             remote: false,
         };
@@ -173,6 +198,7 @@ pub struct State {
     pub repo: Repo,
     pub commit: Option<usize>,
     pub files: Vec<File>,
+    pub details: changes::Details,
     pub selected: Option<(Source, usize)>,
     history_path: Option<String>,
     pub patch: Patch,
@@ -181,7 +207,8 @@ pub struct State {
     pub filter: String,
     pub matches: Vec<usize>,
     pub jump: bool,
-    pub open: [bool; 4],
+    pub open: [bool; 5],
+    pub selected_module: Option<String>,
     pub groups: [Vec<usize>; 4],
     pub max_column: usize,
     pub draft: String,
@@ -210,6 +237,7 @@ impl Default for State {
             repo: Repo::default(),
             commit: None,
             files: Vec::new(),
+            details: Default::default(),
             selected: None,
             history_path: None,
             patch: Patch::default(),
@@ -218,7 +246,8 @@ impl Default for State {
             filter: String::new(),
             matches: Vec::new(),
             jump: false,
-            open: [true, true, true, false],
+            open: [true, true, true, false, true],
+            selected_module: None,
             groups: Default::default(),
             max_column: 0,
             draft: String::new(),
@@ -237,6 +266,7 @@ impl State {
         let mut s = Self::default();
         s.repo.scope = settings.scope();
         s.editor.hide_numbers = !settings.line_numbers;
+        s.editor.hide_spaces = !settings.show_spaces;
         s.draft.clone_from(&settings.template);
         s.settings = settings;
         s
@@ -251,8 +281,14 @@ impl State {
         if self.settings.line_numbers != settings.line_numbers {
             self.editor.hide_numbers = !settings.line_numbers;
         }
+        if self.settings.show_spaces != settings.show_spaces {
+            self.editor.hide_spaces = !settings.show_spaces;
+        }
         if self.settings.fetch_minutes != settings.fetch_minutes {
             self.next_fetch = None;
+        }
+        if self.settings.page != settings.page || self.settings.git_path != settings.git_path {
+            self.repo.cache_history = false;
         }
         if self.settings.page != settings.page {
             self.repo.scope.count = settings.page;
@@ -286,9 +322,12 @@ impl State {
         }
         tab
     }
+    pub fn loading(&self, focus: Focus) -> bool {
+        self.queue.as_ref().and_then(Job::load_focus) == Some(focus)
+            || self.running.as_ref().and_then(|r| r.load_focus) == Some(focus)
+    }
     pub fn restoring(&self) -> bool {
-        matches!(self.queue, Some(Job::Load(_, _, Focus::Restore)))
-            || self.running.as_ref().is_some_and(|r| r.restoring)
+        self.loading(Focus::Restore)
     }
     pub fn tab_target(&self) -> Option<&PathBuf> {
         if let Some(Job::Tab(load)) = &self.queue {
@@ -438,6 +477,7 @@ impl State {
         self.history_path = None;
         self.parked_bytes = 0;
         self.files = Vec::new();
+        self.details = Default::default();
         self.patch = Patch::default();
         self.matches = Vec::new();
         self.groups = Default::default();
@@ -471,12 +511,23 @@ impl State {
     }
     pub fn refresh(&mut self) {
         if self.ready() {
+            self.reload(Focus::Keep, None);
+        }
+    }
+    fn reload(&mut self, focus: Focus, status: Option<Box<git::Status>>) {
+        if !self.repo.cache_history {
             self.request(Job::Load(
                 self.repo.root.clone(),
                 self.repo.scope.clone(),
-                Focus::Keep,
+                focus,
             ));
+            return;
         }
+        self.request(Job::Refresh(
+            Box::new(self.repo.history_query(self.repo.scope.clone())),
+            focus,
+            status,
+        ));
     }
     pub fn scope(&mut self, scope: Scope, focus: Focus) {
         if matches!(focus, Focus::Keep | Focus::Branch) {
@@ -484,9 +535,13 @@ impl State {
                 Box::new(self.repo.history_query(scope)),
                 focus,
             ));
-        } else {
-            self.request(Job::Load(self.repo.root.clone(), scope, focus));
+            return;
         }
+        if scope == self.repo.scope {
+            self.reload(focus, None);
+            return;
+        }
+        self.request(Job::Load(self.repo.root.clone(), scope, focus));
     }
     pub fn scope_ref(&mut self, key: Option<String>) {
         self.scope(
@@ -549,6 +604,7 @@ impl State {
         self.commit = commit;
         self.selected = None;
         self.files = Vec::new();
+        self.details = Default::default();
         self.patch = Patch::default();
         if let Some(src) = self.history_source() {
             self.history_path = previous.and_then(|(old, path)| (old == src).then_some(path));
@@ -673,6 +729,9 @@ impl State {
             return;
         };
         let result = match running.receive.try_recv() {
+            Ok(Ok(Outcome::Fetched(_))) if running.cancel.load(Ordering::Relaxed) => {
+                Err("已取消拉取，未更新本地分支。".into())
+            }
             Ok(r) => r,
             Err(mpsc::TryRecvError::Empty) => return,
             Err(_) => Err("后台任务意外退出".into()),
@@ -692,6 +751,7 @@ impl State {
         {
             self.choose(source, index);
         }
+        let reuse_history = matches!(result, Ok(Outcome::ReuseHistory(..)));
         match result {
             Ok(Outcome::ToolStarted) => {}
             Ok(Outcome::Tabs(session, opened)) => tabs.restore(self, session, opened, ui),
@@ -733,7 +793,7 @@ impl State {
                 if let Some(link) = link {
                     composer::open_comparison(ui, &link);
                 }
-                self.scope(self.repo.scope.clone(), Focus::Work);
+                self.reload(Focus::Work, None);
             }
             Ok(Outcome::Loaded(repo, Focus::New)) => {
                 tabs.open(self, *repo);
@@ -766,11 +826,18 @@ impl State {
                     ui.open_dialog("confirm-discard");
                 }
             }
-            Ok(Outcome::Loaded(repo, focus)) => {
+            Ok(Outcome::Loaded(mut repo, focus) | Outcome::ReuseHistory(mut repo, focus)) => {
                 if focus == Focus::Restore || self.resume.is_some() {
                     tabs.library.remember(&repo);
                 } else {
                     tabs.library.update(&repo);
+                }
+                if reuse_history {
+                    self.resume = Some(self.selection());
+                    repo.log = std::mem::take(&mut self.repo.log);
+                    repo.layout = std::mem::take(&mut self.repo.layout);
+                    repo.recent_messages = std::mem::take(&mut self.repo.recent_messages);
+                    repo.more = self.repo.more;
                 }
                 self.install(*repo, focus);
                 if !self.notice.is_empty() {
@@ -805,17 +872,21 @@ impl State {
                     self.focus_history(focus, old, last);
                 }
             }
-            Ok(Outcome::Files(files)) => {
+            Ok(Outcome::Files(files, info)) => {
+                self.details.info = info;
                 self.files = files;
                 if !self.files.is_empty()
                     && let Some(src) = self.history_source()
                 {
+                    let view = self.file_view(&src);
                     let index = self
                         .history_path
                         .take()
-                        .and_then(|p| self.files.iter().position(|f| f.path == p))
-                        .unwrap_or(0);
-                    self.choose(src, index);
+                        .and_then(|p| view.rows.iter().copied().find(|&i| self.files[i].path == p))
+                        .or_else(|| view.rows.first().copied());
+                    if let Some(i) = index {
+                        self.choose(src, i);
+                    }
                 }
             }
             Ok(Outcome::Diff(patch)) => self.patch = patch,
@@ -839,8 +910,13 @@ impl State {
                     ui.toast(format_args!("{label}成功")).success();
                 } else {
                     self.notice = format!("{label}成功");
-                    self.scope(self.repo.scope.clone(), Focus::Work);
+                    self.reload(Focus::Work, Some(status));
                 }
+            }
+            Ok(Outcome::Fetched(pull)) => self.request(Job::ApplyPull(pull)),
+            Ok(Outcome::Pulled(status)) => {
+                self.notice = "拉取成功".into();
+                self.reload(Focus::Work, status);
             }
             Ok(Outcome::Changed(action)) => {
                 match action {
@@ -897,10 +973,12 @@ impl State {
             return;
         }
         let (send, receive) = mpsc::channel();
-        // Suppress flashes on quick refocus refreshes. Writes and their follow-up
+        // Suppress flashes on quick refreshes and history reads. Writes and their follow-up
         // refreshes share a continuous indicator, even on fast repositories.
         let show_at = match job {
-            Job::Load(_, _, Focus::Keep) => ui.elapsed() + Duration::from_millis(150),
+            Job::Load(_, _, Focus::Keep)
+            | Job::Refresh(_, Focus::Keep, _)
+            | Job::History(_, Focus::Keep) => ui.elapsed() + Duration::from_millis(150),
             _ => ui.elapsed(),
         };
         let path = match &job {
@@ -916,7 +994,7 @@ impl State {
             receive,
             cancel: git.cancel.clone(),
             load: job.loading(),
-            restoring: matches!(job, Job::Load(_, _, Focus::Restore)),
+            load_focus: job.load_focus(),
             write: job.writing(),
             remote: matches!(
                 job,
@@ -981,6 +1059,12 @@ impl State {
                             .map_or(scope, |(_, scope)| scope)
                     })
                     .map(|r| Outcome::Loaded(Box::new(r), focus)),
+                Job::Refresh(previous, focus, status) => git
+                    .refresh(*previous, status.map(|s| *s))
+                    .map(|(repo, reuse)| match reuse {
+                        true => Outcome::ReuseHistory(Box::new(repo), focus),
+                        false => Outcome::Loaded(Box::new(repo), focus),
+                    }),
                 Job::History(query, focus) => {
                     let scope = query.scope.clone();
                     match git.history_page(*query) {
@@ -989,14 +1073,21 @@ impl State {
                         Err(e) => Err(e),
                     }
                 }
-                Job::Write(a) => git.execute(&head, &a).map(|()| {
+                Job::ApplyPull(pull) => git
+                    .apply_pull(pull)
+                    .map(|s| Outcome::Pulled(s.map(Box::new))),
+                Job::Write(a) => git.start_action(&head, &a).map(|pull| {
+                    if let Some(pull) = pull {
+                        return Outcome::Fetched(pull);
+                    }
                     if push && matches!(a, Action::Commit { .. }) {
-                        Outcome::Committed(git.status())
+                        Outcome::Committed(git.branch_status(&head.branch))
                     } else if matches!(
                         a,
                         Action::Stage { .. }
                             | Action::StageMany { .. }
                             | Action::Hunk(..)
+                            | Action::Reverse { .. }
                             | Action::Discard(_)
                             | Action::Conflict(_)
                             | Action::DiscardBatch(_)
@@ -1008,7 +1099,10 @@ impl State {
                     }
                 }),
                 Job::Files(Source::History { oid, parent }) => {
-                    git.files(&oid, parent.as_deref()).map(Outcome::Files)
+                    git.files(&oid, parent.as_deref()).and_then(|files| {
+                        git.commit_details(&oid)
+                            .map(|info| Outcome::Files(files, info))
+                    })
                 }
                 Job::Files(_) => unreachable!(),
                 Job::Diff(source, file) => git.patch(&source, &file).map(Outcome::Diff),

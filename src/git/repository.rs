@@ -1,5 +1,12 @@
 use super::{Git, Identity, RemoteUrl, Result};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Submodule {
+    pub(super) name: String,
+    pub path: String,
+    pub url: String,
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RemoteEdit {
@@ -54,6 +61,65 @@ impl RepositoryConfig {
 }
 
 impl Git {
+    pub(super) fn submodules(&self) -> Result<Vec<Submodule>> {
+        let file = self.root.join(".gitmodules");
+        if !file.is_file() || file.is_symlink() {
+            return Ok(Vec::new());
+        }
+        let config = self.text(&["config", "--file", ".gitmodules", "--null", "--list"])?;
+        let mut modules = HashMap::<_, Submodule>::new();
+        for (key, value) in config
+            .split_terminator('\0')
+            .filter_map(|s| s.split_once('\n'))
+        {
+            let (name, field) = match key
+                .strip_prefix("submodule.")
+                .and_then(|k| k.rsplit_once('.'))
+            {
+                Some(parts) => parts,
+                None => continue,
+            };
+            let module = modules.entry(name).or_insert_with(|| Submodule {
+                name: name.into(),
+                ..Default::default()
+            });
+            match field {
+                "path" => module.path = value.into(),
+                "url" => {
+                    let url = super::network::display_address(value);
+                    if url == value {
+                        module.url = url;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut modules: Vec<_> = modules
+            .into_values()
+            .filter(|m| {
+                !m.path.contains(['\\', ':'])
+                    && !m
+                        .path
+                        .split('/')
+                        .any(|part| matches!(part, "" | "." | ".."))
+            })
+            .collect();
+        modules.sort_unstable_by(|a, b| a.path.split('/').cmp(b.path.split('/')));
+        modules.dedup_by(|a, b| a.path == b.path);
+        Ok(modules)
+    }
+
+    pub(super) fn check_submodule(&self, target: &Submodule) -> Result<()> {
+        if !self.submodules()?.contains(target) {
+            return Err("子模块配置已变化，请刷新后重试。".into());
+        }
+        let entry = self.text(&["ls-files", "--stage", "-z", "--", &target.path])?;
+        if !entry.starts_with("160000 ") || !entry.ends_with(&format!(" 0\t{}\0", target.path)) {
+            return Err("目标不是已跟踪的子模块，或存在未解决的冲突。".into());
+        }
+        Ok(())
+    }
+
     pub fn repository_config(&self) -> Result<RepositoryConfig> {
         let urls = self.remote_urls()?;
         let saved = self.identity(true)?;

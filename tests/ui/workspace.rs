@@ -12,6 +12,51 @@ fn history_window(tmp: &Fixture, g: &Git) -> WindowTest {
 }
 
 #[test]
+fn history_appends_one_page_each_time_the_list_reaches_the_end() {
+    let (tmp, g) = fixture();
+    let total = git::PAGE * 2 + 5;
+    let mut data = String::new();
+    for n in 0..total {
+        let msg = format!("提交 {n}");
+        data.push_str(&format!(
+            "commit refs/heads/main\ncommitter Test <test@example.invalid> {} +0000\ndata {}\n{msg}\n\n",
+            1700000000 + n, msg.len()
+        ));
+    }
+    g.run(
+        &["fast-import", "--quiet"],
+        Some(data.as_bytes()),
+        1024,
+        false,
+    )
+    .unwrap();
+    let mut w = history_window(&tmp, &g);
+    w.click_control(Role::Label, &format!("提交 {}", total - 1));
+    w.ctx.input.pointer = Some((600., 230.));
+    for (scroll, count) in [(100., git::PAGE), (20000., git::PAGE * 2), (20000., total)] {
+        w.ctx.input.scroll = scroll;
+        w.wait();
+        assert_eq!(w.app.state.repo.log.len(), count);
+        assert_eq!(w.app.state.commit, Some(0));
+    }
+    assert!(!w.app.state.repo.more);
+
+    let mut w = history_window(&tmp, &g);
+    w.app.state.query = "提交 100".into();
+    w.app.state.reindex();
+    w.ctx.input.pointer = Some((600., 230.));
+    w.wait();
+    assert!(w.app.state.matches.is_empty());
+    assert_eq!(w.app.state.repo.log.len(), git::PAGE);
+    for count in [git::PAGE * 2, total] {
+        w.ctx.input.scroll = 100.;
+        w.wait();
+        assert_eq!(w.app.state.repo.log.len(), count);
+        assert_eq!(w.app.state.matches.len(), 1);
+    }
+}
+
+#[test]
 fn history_only_shows_a_worktree_row_for_pending_files() {
     let (tmp, g) = fixture();
     g.read(&["commit", "--allow-empty", "-qm", "初始提交"])
@@ -273,6 +318,7 @@ fn file_views_are_invalidated_even_when_the_file_count_stays_the_same() {
     state.editor.search = "OLD".into();
     let mut repo = Repo::default();
     Arc::get_mut(&mut repo.status).unwrap().work.push(File {
+        submodule: false,
         code: 'R',
         path: "after".into(),
         old: Some("old".into()),
@@ -287,6 +333,7 @@ fn file_views_are_invalidated_even_when_the_file_count_stays_the_same() {
     assert!(state.file_view(&Source::Index).rows.is_empty());
     let mut repo = Repo::default();
     Arc::get_mut(&mut repo.status).unwrap().work.push(File {
+        submodule: false,
         code: 'M',
         path: "other".into(),
         old: None,
@@ -306,6 +353,7 @@ fn large_first_search_preserves_indices_across_sort_and_filter_changes() {
     let mut state = State::default();
     Arc::get_mut(&mut state.repo.status).unwrap().work = (0..16_385)
         .map(|i| File {
+            submodule: false,
             code: 'M',
             path: format!("dir/{:05}", 16_385 - i),
             old: matches!(i, 42 | 16_380).then(|| "旧名-File".into()),
@@ -347,6 +395,7 @@ fn latest_query_and_snapshot_win_while_indexing_large_lists() {
         status.work = (0..20_000)
             .rev()
             .map(|i| File {
+                submodule: false,
                 path: format!("{name}/{i:05}"),
                 code: 'U',
                 old: None,

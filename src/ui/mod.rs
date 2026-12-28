@@ -5,6 +5,8 @@ mod dialogs;
 mod external;
 mod fetch;
 mod history;
+#[cfg(windows)]
+mod instance;
 mod library;
 mod preferences;
 mod state;
@@ -17,6 +19,7 @@ use cpui::{App, Bitmap, Color, IconName as I, Key, Options, Shortcut, Theme, Ui}
 use smallgit::git::{self, Action, File, Git, Network, Patch, Repo, Scope, Source};
 use smallgit::settings::Settings;
 use state::{Focus, Job, State};
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
 use tabs::Tabs;
@@ -53,13 +56,17 @@ struct Desktop {
     fetch: fetch::AutoFetch,
     focused: bool,
     pending_exit: bool,
+    close_after_open: bool,
     save_error: Option<String>,
-    pending_open: Option<PathBuf>,
+    pending_open: VecDeque<PathBuf>,
+    #[cfg(windows)]
+    instance: instance::Instance,
     tabs: Tabs,
     state: State,
     sidebar: f32,
     lower: f32,
-    detail_width: f32,
+    detail_height: f32,
+    detail_ratio: f32,
     history_columns: history::Columns,
 }
 impl Desktop {
@@ -76,13 +83,17 @@ impl Desktop {
             fetch: fetch::AutoFetch::default(),
             focused: false,
             pending_exit: false,
+            close_after_open: false,
             save_error: None,
-            pending_open: path,
+            pending_open: path.into_iter().collect(),
+            #[cfg(windows)]
+            instance: Default::default(),
             tabs,
             state,
             sidebar: 206.,
             lower: 330.,
-            detail_width: 460.,
+            detail_height: 449.,
+            detail_ratio: 0.5,
             history_columns: history::Columns::default(),
         }
     }
@@ -130,6 +141,15 @@ fn branch_line<'u, 'a>(
 }
 
 impl App for Desktop {
+    #[cfg(windows)]
+    fn update(&mut self, app: &mut cpui::AppControl<'_>) {
+        if app.windows().is_empty() {
+            app.quit();
+            return;
+        }
+        self.instance.update(app, &mut self.pending_open);
+    }
+
     fn ui(&mut self, ui: &mut Ui<'_>) {
         // Keep notifications clear of the draggable menu, tabs and bottom controls.
         ui.set_toast_position(cpui::ToastPosition::BottomCenter);
@@ -140,13 +160,17 @@ impl App for Desktop {
         let s = &mut self.state;
         self.tabs.poll_validation(ui, s);
         s.poll(ui, &mut self.tabs);
+        if self.close_after_open && !s.loading(Focus::New) {
+            self.close_after_open = false;
+            ui.request_close();
+        }
         // CPUI exposes a picker result for only one frame. It may arrive after
         // Windows restores focus and while a previous Git operation is running.
         if let Some(result) = ui.file_dialog_outcome("folder") {
             s.picking_folder = false;
             match result {
                 cpui::FileDialogOutcome::Chosen(paths) => {
-                    self.pending_open = paths.first().cloned();
+                    self.pending_open.extend(paths.first().cloned());
                 }
                 cpui::FileDialogOutcome::Unavailable => ui.open_dialog("open-path"),
                 _ => {}
@@ -164,12 +188,14 @@ impl App for Desktop {
             "branch",
             "network",
             "repository",
+            "recover-index",
             "discard-files",
             "confirm-discard",
             "confirm-force",
             "about",
             "confirm-commit",
             "discard-hunk",
+            "reverse",
             "conflict",
             "resolved",
             "clone",
@@ -182,11 +208,10 @@ impl App for Desktop {
         ]
         .iter()
         .any(|k| ui.is_dialog_open(*k));
-        if !s.locked() && !modal && !s.picking_folder && self.pending_open.is_none() {
-            self.pending_open = ui.input().dropped.first().cloned();
-        }
         if !s.locked() && !modal && !s.picking_folder {
-            if let Some(path) = self.pending_open.take() {
+            self.pending_open
+                .extend(ui.input().dropped.first().cloned());
+            if let Some(path) = self.pending_open.pop_front() {
                 s.open_path(path);
             } else if ui.shortcut_pressed(Shortcut::command(',')) {
                 ui.open_dialog("settings");
@@ -265,7 +290,11 @@ impl App for Desktop {
                                         composer::workspace(ui, s, None);
                                     } else {
                                         let lower = self.lower;
-                                        ui.resizable(&mut self.lower)
+                                        let height = match s.commit {
+                                            Some(_) => &mut self.detail_height,
+                                            None => &mut self.lower,
+                                        };
+                                        ui.resizable(height)
                                             .vertical()
                                             .size_second()
                                             .min(195)
@@ -279,7 +308,7 @@ impl App for Desktop {
                                                         ui,
                                                         s,
                                                         i,
-                                                        &mut self.detail_width,
+                                                        &mut self.detail_ratio,
                                                     );
                                                 } else {
                                                     composer::workspace(ui, s, Some(lower));
@@ -358,6 +387,10 @@ impl App for Desktop {
         if self.state.writing() {
             return false;
         }
+        if self.state.loading(Focus::New) {
+            self.close_after_open = true;
+            return false;
+        }
         self.save_error = None;
         if self.tabs.drafts(&self.state) > 0 {
             self.pending_exit = true;
@@ -375,12 +408,34 @@ impl App for Desktop {
     }
 }
 
-pub(super) fn run(path: Option<PathBuf>) -> Result<(), cpui::Error> {
+const CODE_FONT: cpui::FontKind = cpui::FontKind::Custom(0);
+
+fn fonts() -> cpui::FontSet {
+    let mut fonts = cpui::FontSet::default();
+    fonts.add(cpui::FontStack::monospaced(vec![cpui::FontSpec::Name(
+        "Consolas".into(),
+    )]));
+    fonts
+}
+
+pub(super) fn run(path: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(windows)]
+    let instance = match instance::Instance::start(path.as_deref())? {
+        Some(instance) => instance,
+        None => return Ok(()),
+    };
     let options = Options::new("SmallGit")
+        .fonts(fonts())
         .icon(APP_ICON.clone())
         .theme(theme())
         .decorations(!cfg!(windows))
         .size(1390, 860)
         .min_size(960, 620);
-    cpui::run(options, Desktop::new(path))
+    let desktop = Desktop::new(path);
+    #[cfg(windows)]
+    let desktop = Desktop {
+        instance,
+        ..desktop
+    };
+    Ok(cpui::run(options, desktop)?)
 }

@@ -2,7 +2,7 @@
 
 mod ui;
 
-fn main() -> Result<(), cpui::Error> {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = std::env::args_os().nth(1).map(std::path::PathBuf::from);
     ui::run(path)
 }

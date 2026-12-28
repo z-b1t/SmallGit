@@ -1,6 +1,78 @@
 use super::*;
 
 #[test]
+fn reverse_history_preserves_the_index_later_commits_and_unrelated_edits() {
+    let t = Fixture::new();
+    let g = t.repo();
+    let path = "回滚 [1].txt";
+    let base = (1..=40).map(|i| format!("row {i}\n")).collect::<String>();
+    change(&g, path, &base);
+    let parent = g.text(&["rev-parse", "HEAD"]).unwrap();
+    let first = base.replace("row 2\n", "inserted\nfirst\n");
+    let both = first.replace("row 35\n", "last\n");
+    change(&g, path, &both);
+    let oid = g.text(&["rev-parse", "HEAD"]).unwrap();
+    let file = g.files(&oid, Some(&parent)).unwrap().remove(0);
+    let source = Source::History {
+        oid,
+        parent: Some(parent),
+    };
+    let reverse = |hunk| Action::Reverse {
+        source: source.clone(),
+        file: file.clone(),
+        hunk,
+    };
+    let later = both.replace("row 12\n", "later\n");
+    change(&g, path, &later);
+    let staged = later.replace("row 18\n", "staged\n");
+    write(&g, path, &staged);
+    stage(&g, true);
+    let work = staged.replace("row 25\n", "local\n");
+    write(&g, path, &work);
+    let head = g.status().unwrap().head;
+    let read = || fs::read_to_string(g.root.join(path)).unwrap();
+    act(&g, reverse(Some(2)));
+    let one = work.replace("last\n", "row 35\n");
+    assert_eq!(read(), one);
+    assert!(g.execute(&head, &reverse(None)).is_err());
+    assert_eq!(read(), one);
+    write(&g, path, &work);
+    act(&g, reverse(None));
+    assert_eq!(read(), one.replace("inserted\nfirst\n", "row 2\n"));
+    assert_eq!(
+        g.read(&["show", &format!(":{path}")]).unwrap(),
+        staged.as_bytes()
+    );
+    assert_eq!(g.status().unwrap().head, head);
+}
+
+#[test]
+fn reverse_whole_file_handles_binary_renames_and_root_commits() {
+    let t = Fixture::new();
+    let g = t.repo();
+    let bytes = b"abc\0xyz";
+    fs::write(g.root.join("before.bin"), bytes).unwrap();
+    stage(&g, true);
+    commit(&g, "add");
+    let base = g.status().unwrap().head.oid;
+    g.read(&["mv", "before.bin", "after.bin"]).unwrap();
+    commit(&g, "rename");
+    let oid = g.status().unwrap().head.oid;
+    let reverse = |oid: String, parent: Option<String>| Action::Reverse {
+        file: g.files(&oid, parent.as_deref()).unwrap().remove(0),
+        source: Source::History { oid, parent },
+        hunk: None,
+    };
+    act(&g, reverse(oid, Some(base.clone())));
+    assert_eq!(fs::read(g.root.join("before.bin")).unwrap(), bytes);
+    assert!(!g.root.join("after.bin").exists());
+    stage(&g, true);
+    act(&g, reverse(base, None));
+    assert!(!g.root.join("before.bin").exists());
+    assert_eq!(g.read(&["show", ":before.bin"]).unwrap(), bytes);
+}
+
+#[test]
 fn unborn_mixed_rename_and_binary() {
     let t = Fixture::new();
     let g = t.repo();
@@ -612,6 +684,7 @@ fn cold_previews_check_packed_versions_and_unfamiliar_indexes() {
     g.read(&["prune-packed"]).unwrap();
     write(&g, name, "tiny\n");
     let f = File {
+        submodule: false,
         path: name.into(),
         old: None,
         code: 'M',

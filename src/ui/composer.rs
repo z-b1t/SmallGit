@@ -17,6 +17,7 @@ pub struct Editor {
     pub by_path: bool,
     pub short_paths: bool,
     pub hide_numbers: bool,
+    pub hide_spaces: bool,
     pub discard: Option<git::Hunk>,
     pub marked: BTreeSet<usize>,
     pub anchor: usize,
@@ -95,67 +96,77 @@ pub fn workspace(ui: &mut Ui<'_>, s: &mut State, history_height: Option<f32>) {
     s.editor.height = Some(height);
 }
 
+pub(super) fn file_menus(
+    ui: &mut Ui<'_>,
+    by_path: &mut bool,
+    short_paths: &mut bool,
+    history: bool,
+) {
+    let order = match (history, *by_path) {
+        (true, false) => "按文件状态排序",
+        (true, true) => "按路径排序",
+        (false, false) => "待定的文件，按文件状态排序",
+        (false, true) => "待定的文件，按路径排序",
+    };
+    let sort = ui
+        .button(order)
+        .icon_end(I::ChevronDown)
+        .small()
+        .outline()
+        .when(history, |b| b.w(144))
+        .response();
+    ui.dropdown_menu(&sort).children(|ui| {
+        for (path, text) in [(false, "按文件状态排序"), (true, "按路径排序")] {
+            if ui.menu_item(text).checked(path == *by_path).clicked() {
+                *by_path = path;
+            }
+        }
+    });
+    let paths = ui
+        .button("")
+        .icon(I::List)
+        .icon_end(I::ChevronDown)
+        .small()
+        .outline()
+        .when(history, |b| b.w(44))
+        .aria_label("文件列表显示方式")
+        .response();
+    ui.dropdown_menu(&paths).children(|ui| {
+        for (short, text) in [(false, "显示完整相对路径"), (true, "仅文件名")] {
+            if ui.menu_item(text).checked(short == *short_paths).clicked() {
+                *short_paths = short;
+            }
+        }
+    });
+}
+
 fn filters(ui: &mut Ui<'_>, s: &mut State) {
     let bar = ui.row().w_fill().h(FILTER_HEIGHT).bg(BAR);
     bar.gap(4).px(4).children(|ui| {
-        let order = if s.editor.by_path {
-            "待定的文件，按路径排序"
-        } else {
-            "待定的文件，按文件状态排序"
-        };
-        let trigger = ui
-            .button(order)
-            .icon_end(I::ChevronDown)
-            .outline()
-            .small()
-            .response();
-        ui.dropdown_menu(&trigger).children(|ui| {
-            for (path, text) in [(false, "按文件状态排序"), (true, "按路径排序")] {
-                if ui
-                    .menu_item(text)
-                    .checked(path == s.editor.by_path)
-                    .clicked()
-                {
-                    s.editor.by_path = path;
-                }
-            }
-        });
-        let view = ui
-            .button("")
-            .icon(I::List)
-            .icon_end(I::ChevronDown)
-            .outline()
-            .small()
-            .aria_label("文件列表显示方式")
-            .response();
-        ui.dropdown_menu(&view).children(|ui| {
-            for (short, text) in [(false, "显示完整相对路径"), (true, "仅显示文件名")]
-            {
-                if ui
-                    .menu_item(text)
-                    .checked(short == s.editor.short_paths)
-                    .clicked()
-                {
-                    s.editor.short_paths = short;
-                }
-            }
-        });
+        file_menus(ui, &mut s.editor.by_path, &mut s.editor.short_paths, false);
         if !s.repo.status.resolved.is_empty()
             && ui.button("已解决的冲突").small().outline().clicked()
         {
             ui.open_dialog("resolved");
         }
         ui.spacer();
-        if ui
-            .text_input(&mut s.editor.search)
-            .small()
-            .w(246)
-            .icon(I::Search)
-            .clearable()
-            .placeholder("搜索")
-            .aria_label("筛选更改的文件")
-            .changed()
-        {
+        let search = Theme {
+            control_height_sm: 24.,
+            font_size_sm: 11.,
+            radius: 0.,
+            border: Color::hex(0x999999),
+            ..ui.theme()
+        };
+        if ui.with_theme(search, |ui| {
+            ui.text_input(&mut s.editor.search)
+                .small()
+                .w(250)
+                .icon_end(I::Search)
+                .clearable()
+                .placeholder("搜索")
+                .aria_label("筛选更改的文件")
+                .changed()
+        }) {
             s.editor.marked.clear();
             if !s.selected_file().is_some_and(s.editor.file_filter()) {
                 s.select(None);
