@@ -1,6 +1,6 @@
 use super::*;
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{BTreeMap, HashSet, VecDeque},
     fs,
     path::Path,
     sync::{
@@ -110,6 +110,7 @@ impl Drop for Scan {
 pub struct Library {
     file: Option<PathBuf>,
     entries: Vec<Entry>,
+    tab_colors: BTreeMap<PathBuf, u32>,
     pub visible: bool,
     pinned: bool,
     query: String,
@@ -181,6 +182,11 @@ impl Library {
     }
 
     pub fn load(file: Option<PathBuf>) -> Self {
+        let tab_colors = file
+            .as_ref()
+            .and_then(|p| fs::read_to_string(p.with_file_name("tab-colors.toml")).ok())
+            .and_then(|text| toml::from_str(&text).ok())
+            .unwrap_or_default();
         let mut seen = HashSet::new();
         let raw = file
             .as_ref()
@@ -202,6 +208,7 @@ impl Library {
         Self {
             file,
             entries,
+            tab_colors,
             visible: false,
             pinned: false,
             query: String::new(),
@@ -218,6 +225,20 @@ impl Library {
     }
     pub fn recent(&self) -> impl Iterator<Item = &PathBuf> {
         self.entries.iter().map(|e| &e.root)
+    }
+    pub fn tab_color(&self, root: &Path) -> Option<Color> {
+        self.tab_colors.get(root).copied().map(Color::hex)
+    }
+    pub fn set_tab_color(&mut self, root: PathBuf, color: Option<u32>) -> std::io::Result<()> {
+        match color {
+            Some(rgb) => self.tab_colors.insert(root, rgb),
+            None => self.tab_colors.remove(&root),
+        };
+        let Some(file) = &self.file else {
+            return Ok(());
+        };
+        let data = toml::to_string(&self.tab_colors).map_err(std::io::Error::other)?;
+        save_records(&file.with_file_name("tab-colors.toml"), &data)
     }
     fn save(&mut self) {
         let Some(path) = self.file.as_ref() else {

@@ -950,12 +950,12 @@ impl State {
             return;
         }
         let (send, receive) = mpsc::channel();
-        // Suppress flashes on quick refocus refreshes. Writes and their follow-up
+        // Suppress flashes on quick refreshes and history reads. Writes and their follow-up
         // refreshes share a continuous indicator, even on fast repositories.
         let show_at = match job {
-            Job::Load(_, _, Focus::Keep) | Job::Refresh(_, Focus::Keep, _) => {
-                ui.elapsed() + Duration::from_millis(150)
-            }
+            Job::Load(_, _, Focus::Keep)
+            | Job::Refresh(_, Focus::Keep, _)
+            | Job::History(_, Focus::Keep) => ui.elapsed() + Duration::from_millis(150),
             _ => ui.elapsed(),
         };
         let path = match &job {

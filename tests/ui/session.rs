@@ -50,6 +50,37 @@ fn restarting_preserves_order_selection_and_explicit_closures() {
     w.click_control(Role::Label, "项目 二");
     w.app.state.draft = "本次会话的草稿".into();
     assert_eq!(titles(&w), ["TapTap", "项目 二", "第三个"]);
+    let mut now = Instant::now();
+    for (name, to) in [("TapTap", 460.), ("项目 二", 255.)] {
+        let left = w.control_rect(Role::Label, name, 0).x0;
+        w.ctx.input.time = Some(now);
+        w.ctx.input.pointer = Some((50., 47.));
+        w.ctx.input.down = true;
+        w.ctx.input.pressed = true;
+        w.frame();
+        w.ctx.input.pointer = Some((to, 47.));
+        w.frame();
+        assert!(w.control_rect(Role::Label, name, 0).x0 > left + 190.);
+        let neighbor = w.control_rect(Role::Label, "第三个", 0).x0;
+        for frame in 1..=5 {
+            now += Duration::from_millis(40);
+            w.ctx.input.time = Some(now);
+            w.frame();
+            if frame == 1 {
+                let shift = neighbor - w.control_rect(Role::Label, "第三个", 0).x0;
+                assert!(shift > 0. && shift < 204.);
+                w.screenshot("tab-drag");
+            }
+        }
+        w.ctx.input.down = false;
+        w.ctx.input.released = true;
+        w.wait();
+        assert_eq!(w.app.state.repo.name(), "项目 二");
+        assert_eq!(w.app.state.draft, "本次会话的草稿");
+    }
+    w.ctx.input.time = None;
+    w.frame();
+    assert_eq!(titles(&w), ["第三个", "项目 二", "TapTap"]);
     assert!(!w.app.close_requested(cpui::Window::MAIN));
     w.frame();
     w.click_control(Role::Button, "取消");
@@ -60,7 +91,7 @@ fn restarting_preserves_order_selection_and_explicit_closures() {
     drop(w);
 
     let mut w = launch(&dir, None);
-    assert_eq!(titles(&w), ["TapTap", "项目 二", "第三个"]);
+    assert_eq!(titles(&w), ["第三个", "项目 二", "TapTap"]);
     assert_eq!(w.app.state.repo.name(), "项目 二");
     assert_eq!(w.app.state.repo.current().branch, "dev");
     assert!(w.app.state.draft.is_empty());
@@ -72,7 +103,7 @@ fn restarting_preserves_order_selection_and_explicit_closures() {
     exit(w);
 
     let mut w = launch(&dir, None);
-    assert_eq!(titles(&w), ["项目 二", "第三个"]);
+    assert_eq!(titles(&w), ["第三个", "项目 二"]);
     assert_eq!(w.app.tabs.library.recent().count(), 3);
     for _ in 0..2 {
         w.ctx.input.shortcuts.push(Shortcut::command('w'));
@@ -320,6 +351,89 @@ fn saved_tabs(dir: &Path, g: &Git, names: &[&str]) {
         records.push_str(&format!("{}\n", path.display()));
     }
     fs::write(dir.join("tabs.txt"), records).unwrap();
+}
+
+#[test]
+fn tab_colors_follow_the_right_clicked_repository_across_restarts() {
+    let (tmp, g) = fixture();
+    saved_tabs(&tmp.0, &g, &["second"]);
+    let second = tmp.0.join("second");
+    let mut w = launch(&tmp.0, None);
+    w.context(255., 47.);
+    w.click_control(Role::MenuItem, "紫色");
+    assert_eq!(w.app.state.repo.name(), "TapTap");
+    assert_eq!(w.app.tabs.library.tab_color(&g.root), None);
+    let purple = w.app.tabs.library.tab_color(&second).unwrap();
+    w.context(50., 47.);
+    w.click_control(Role::MenuItem, "绿色");
+    let green = w.app.tabs.library.tab_color(&g.root).unwrap();
+    assert_ne!(green, purple);
+    exit(w);
+
+    let mut w = launch(&tmp.0, None);
+    assert_eq!(w.app.tabs.library.tab_color(&g.root), Some(green));
+    assert_eq!(w.app.tabs.library.tab_color(&second), Some(purple));
+    w.context(255., 47.);
+    w.screenshot("tab-colors");
+    w.click_control(Role::MenuItem, "恢复默认颜色");
+    assert_eq!(w.app.tabs.library.tab_color(&second), None);
+    assert_eq!(w.app.tabs.library.tab_color(&g.root), Some(green));
+}
+
+#[test]
+fn dragging_the_active_tab_left_keeps_the_visible_range() {
+    let (tmp, g) = fixture();
+    saved_tabs(&tmp.0, &g, &["one", "two", "three", "four", "five", "six"]);
+    let mut w = launch(&tmp.0, Some(tmp.0.join("six")));
+    w.screen = Offscreen::new(960., 620., 1.).unwrap();
+    w.wait();
+    assert_eq!(titles(&w), ["one", "two", "three", "four", "five", "six"]);
+    let start = w.control_rect(Role::Label, "six", 0);
+    w.ctx.input.pointer = Some((760., 47.));
+    w.ctx.input.pressed = true;
+    w.ctx.input.down = true;
+    w.frame();
+    let now = Instant::now();
+    w.ctx.input.time = Some(now);
+    w.ctx.input.pointer = Some((760., 220.));
+    w.frame();
+    assert_eq!(w.control_rect(Role::Label, "six", 0), start);
+    w.ctx.input.pointer = Some((50., 260.));
+    w.frame();
+    let moved = w.control_rect(Role::Label, "six", 0);
+    assert!(moved.x0 < 100.);
+    assert_eq!(moved.y0, start.y0);
+    w.ctx.input.time = Some(now + Duration::from_millis(60));
+    w.frame();
+    assert!(w.control_rect(Role::Label, "one", 0).x0 > 100.);
+    w.screenshot("tab-outside-strip");
+    w.ctx.input.down = false;
+    w.ctx.input.released = true;
+    w.frame();
+    for frame in 1..=7 {
+        w.ctx.input.time = Some(now + Duration::from_millis(60 + frame * 40));
+        w.frame();
+    }
+    assert_eq!(titles(&w), ["six", "one", "two", "three", "four", "five"]);
+    assert_eq!(w.app.state.repo.name(), "six");
+
+    w.ctx.input.pointer = Some((50., 47.));
+    w.ctx.input.pressed = true;
+    w.ctx.input.down = true;
+    w.frame();
+    w.ctx.input.pointer = Some((760., 15.));
+    w.frame();
+    let moved = w.control_rect(Role::Label, "six", 0);
+    assert!(moved.x0 > 700.);
+    assert_eq!(moved.y0, start.y0);
+    w.ctx.input.keys.push(Key::Escape);
+    w.frame();
+    w.ctx.input.down = false;
+    w.ctx.input.released = true;
+    w.wait();
+    w.app.tabs.save(&w.app.state).unwrap();
+    let saved = fs::read_to_string(tmp.0.join("tabs.txt")).unwrap();
+    assert_eq!(Path::new(saved.lines().nth(2).unwrap()), tmp.0.join("six"));
 }
 
 fn finish_preloading(w: &mut WindowTest) {
