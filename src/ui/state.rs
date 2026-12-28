@@ -37,6 +37,14 @@ pub enum Job {
     Diff(Source, File),
 }
 impl Job {
+    fn load_focus(&self) -> Option<Focus> {
+        match self {
+            Self::Load(_, _, focus) => Some(*focus),
+            Self::Restore(_, Some(_)) => Some(Focus::New),
+            _ => None,
+        }
+    }
+
     fn label(&self) -> &'static str {
         match self {
             Self::External(_) => "打开外部工具",
@@ -118,7 +126,7 @@ struct Running {
     show_at: Duration,
     write: bool,
     load: bool,
-    restoring: bool,
+    load_focus: Option<Focus>,
     tab: Option<PathBuf>,
     remote: bool,
     cancel: Arc<AtomicBool>,
@@ -144,7 +152,7 @@ impl TabTask {
             receive,
             cancel: git.cancel.clone(),
             load: true,
-            restoring: false,
+            load_focus: None,
             write: false,
             remote: false,
         };
@@ -314,9 +322,12 @@ impl State {
         }
         tab
     }
+    pub fn loading(&self, focus: Focus) -> bool {
+        self.queue.as_ref().and_then(Job::load_focus) == Some(focus)
+            || self.running.as_ref().and_then(|r| r.load_focus) == Some(focus)
+    }
     pub fn restoring(&self) -> bool {
-        matches!(self.queue, Some(Job::Load(_, _, Focus::Restore)))
-            || self.running.as_ref().is_some_and(|r| r.restoring)
+        self.loading(Focus::Restore)
     }
     pub fn tab_target(&self) -> Option<&PathBuf> {
         if let Some(Job::Tab(load)) = &self.queue {
@@ -983,7 +994,7 @@ impl State {
             receive,
             cancel: git.cancel.clone(),
             load: job.loading(),
-            restoring: matches!(job, Job::Load(_, _, Focus::Restore)),
+            load_focus: job.load_focus(),
             write: job.writing(),
             remote: matches!(
                 job,

@@ -117,6 +117,58 @@ fn restarting_preserves_order_selection_and_explicit_closures() {
 }
 
 #[test]
+fn submodule_tabs_survive_restart_until_explicitly_closed() {
+    let (tmp, git) = fixture();
+    let (_source, source) = fixture();
+    source
+        .read(&["commit", "--allow-empty", "-qm", "init"])
+        .unwrap();
+    let dir = tmp.0.join("配置");
+    let path = "assets/子仓库";
+    git.read(&[
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "--",
+        source.root.to_str().unwrap(),
+        path,
+    ])
+    .unwrap();
+    git.read(&["commit", "-qm", "添加子模块"]).unwrap();
+    let root = git.root.join(path);
+    assert!(root.join(".git").is_file());
+    let mut w = launch(&dir, Some(git.root.clone()));
+    w.click_control(Role::TreeItem, "子仓库");
+    w.click_control(Role::TreeItem, "子仓库");
+    assert_eq!(titles(&w), ["TapTap", "子仓库"]);
+    exit(w);
+
+    let mut w = launch(&dir, None);
+    assert_eq!(titles(&w), ["TapTap", "子仓库"]);
+    assert!(library::same_path(&w.app.state.repo.root, &root));
+    w.screenshot("restored-submodule");
+    w.click_control(Role::Label, "TapTap");
+    exit(w);
+
+    let mut w = launch(&dir, None);
+    assert_eq!(titles(&w), ["TapTap", "子仓库"]);
+    assert_eq!(w.app.state.repo.name(), "TapTap");
+    w.click_control(Role::Label, "子仓库");
+    w.ctx.input.shortcuts.push(Shortcut::command('w'));
+    w.wait();
+    exit(w);
+    let mut w = launch(&dir, None);
+    assert_eq!(titles(&w), ["TapTap"]);
+    w.app.state.open_path(root);
+    w.frame();
+    assert!(!w.app.close_requested(cpui::Window::MAIN));
+    w.wait();
+    exit(w);
+    assert_eq!(titles(&launch(&dir, None)), ["TapTap", "子仓库"]);
+}
+
+#[test]
 fn session_skips_unavailable_paths_and_honors_startup_directory() {
     let (tmp, git) = fixture();
     let other = tmp.0.join("other");
