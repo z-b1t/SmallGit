@@ -8,6 +8,7 @@ use std::{
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct File {
     pub code: char,
+    pub submodule: bool,
     pub path: String,
     pub old: Option<String>,
 }
@@ -55,6 +56,7 @@ impl Head {
 #[derive(Default, Debug)]
 pub struct Status {
     pub head: Head,
+    pub index_lock: Option<super::IndexLock>,
     pub upstream: String,
     pub ahead: usize,
     pub behind: usize,
@@ -152,6 +154,7 @@ fn parse(
             }
             s.work.push(File {
                 code: '?',
+                submodule: path.ends_with('/'),
                 path: path.into(),
                 old: None,
             });
@@ -187,6 +190,7 @@ fn parse(
                 s.unmerged.insert(path.into(), Stages::porcelain(&fields));
                 s.work.push(File {
                     code: 'U',
+                    submodule: fields[2].starts_with('S'),
                     path: path.into(),
                     old: None,
                 });
@@ -218,6 +222,7 @@ fn parse(
             if x != b'.' {
                 s.staged.push(File {
                     code: x as char,
+                    submodule: fields[3] == "160000" || fields[4] == "160000",
                     path: path.into(),
                     old: old.filter(|_| matches!(x, b'R' | b'C')).map(str::to_owned),
                 });
@@ -231,6 +236,7 @@ fn parse(
             if y != b'.' {
                 s.work.push(File {
                     code: y as char,
+                    submodule: fields[4] == "160000" || fields[5] == "160000",
                     path: path.into(),
                     old: old.filter(|_| matches!(y, b'R' | b'C')).map(str::to_owned),
                 });
@@ -257,7 +263,8 @@ impl Git {
 
     pub(super) fn status_with_budget(&self, budget: usize) -> Result<Status> {
         let mut status = self.scan_status(budget, false)?;
-        self.read_markers(&mut status.head)?;
+        let dir = self.read_markers(&mut status.head)?;
+        status.index_lock = super::IndexLock::inspect(dir.join("index.lock"));
         // Git can retain resolve-undo even after the merge commit. Never
         // present that stale record as a conflict on an ordinary file.
         if status.head.merge.is_some() || status.head.rebasing {
@@ -301,25 +308,20 @@ impl Git {
         Ok(status)
     }
 
-    pub(super) fn read_markers(&self, head: &mut Head) -> Result<()> {
-        // Linked worktrees have their own MERGE_HEAD outside the checkout.
+    pub(super) fn read_markers(&self, head: &mut Head) -> Result<std::path::PathBuf> {
         let dir = self.root.join(".git");
-        let path = if dir.is_dir() {
-            dir.join("MERGE_HEAD")
-        } else {
-            self.root
-                .join(self.text(&["rev-parse", "--git-path", "MERGE_HEAD"])?)
+        let dir = match dir.is_dir() {
+            true => dir,
+            false => self.text(&["rev-parse", "--absolute-git-dir"])?.into(),
         };
-        if let Some(git_dir) = path.parent() {
-            head.rebasing = git_dir.join("rebase-merge").is_dir()
-                || git_dir.join("rebase-apply/rebasing").is_file();
-        }
-        head.merge = match std::fs::read_to_string(path) {
+        head.rebasing =
+            dir.join("rebase-merge").is_dir() || dir.join("rebase-apply/rebasing").is_file();
+        head.merge = match std::fs::read_to_string(dir.join("MERGE_HEAD")) {
             Ok(oid) => Some(oid.trim().to_owned()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(format!("读取合并状态失败。{e}")),
         };
-        Ok(())
+        Ok(dir)
     }
     pub fn files(&self, oid: &str, parent: Option<&str>) -> Result<Vec<File>> {
         // Full IDs cost about 96 extra bytes per changed path. Use the index
@@ -342,11 +344,11 @@ impl Git {
             "--no-ext-diff",
             "--no-textconv",
         ];
-        if with_ids {
-            args.extend(["--raw", "--no-abbrev"]);
-        } else {
-            args.push("--name-status");
-        }
+        args.push("--raw");
+        args.push(match with_ids {
+            true => "--no-abbrev",
+            false => "--abbrev=7",
+        });
         args.extend(parent);
         args.extend([oid, "--"]);
         let commit = oid.to_owned();
@@ -358,14 +360,13 @@ impl Git {
             let mut files = Vec::new();
             let mut header = Vec::new();
             while record(&mut reader, &mut header)? {
-                let (meta, status) = if with_ids {
-                    let raw = std::str::from_utf8(&header).map_err(|_| BAD)?;
-                    let (meta, status) = raw.rsplit_once(' ').ok_or(BAD)?;
-                    (Some(meta), status.as_bytes())
-                } else {
-                    (None, header.as_slice())
-                };
-                let code = char::from(*status.first().ok_or(BAD)?);
+                let raw = std::str::from_utf8(&header).map_err(|_| BAD)?;
+                let (meta, status) = raw.rsplit_once(' ').ok_or(BAD)?;
+                let code = status.chars().next().ok_or(BAD)?;
+                let mut fields = meta.split(' ');
+                let before_mode = fields.next().ok_or(BAD)?;
+                let after_mode = fields.next().ok_or(BAD)?;
+                let submodule = before_mode == ":160000" || after_mode == "160000";
                 let mut path = || {
                     if !record(&mut reader, &mut buf)? {
                         return Err(BAD.to_owned());
@@ -374,19 +375,20 @@ impl Git {
                 };
                 let old = matches!(code, 'R' | 'C').then(&mut path).transpose()?;
                 let path = path()?;
-                if let Some(meta) = meta
-                    && !hints.full()
-                {
-                    // --raw -z leaves both paths unquoted, including renames.
-                    let mut fields = meta.split(' ');
-                    let before = fields.nth(2).ok_or(BAD)?;
+                if with_ids && !submodule && !hints.full() {
+                    let before = fields.next().ok_or(BAD)?;
                     let after = fields.next().ok_or(BAD)?;
                     if let Some(parent) = &base {
                         hints.commit(parent, old.as_deref().unwrap_or(&path), before);
                     }
                     hints.commit(&commit, &path, after);
                 }
-                files.push(File { code, path, old });
+                files.push(File {
+                    code,
+                    path,
+                    old,
+                    submodule,
+                });
             }
             Ok((files, hints))
         })?;

@@ -307,7 +307,7 @@ impl Git {
             files
                 .iter()
                 .take(32)
-                .filter(|f| !matches!(f.code, '?' | 'U'))
+                .filter(|f| !f.submodule && !matches!(f.code, '?' | 'U'))
                 .flat_map(move |file| source.objects(file).into_iter().flatten())
         })
         .collect();

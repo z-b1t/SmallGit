@@ -182,7 +182,7 @@ impl Git {
         let timeout = match args.first().copied() {
             Some("--version") => 5,
             Some("clone") => 900,
-            Some("fetch" | "pull" | "push") => 300,
+            Some("fetch" | "push") => 300,
             _ => 120,
         };
         self.collect(child, args, input, consume, Duration::from_secs(timeout))
@@ -301,6 +301,8 @@ impl Git {
             read_pipe(err, 64 * 1024, true)
         });
         let start = Instant::now();
+        // Killing an index writer bypasses Git's lock cleanup and autostash recovery.
+        let integrating = matches!(args.first(), Some(&"merge" | &"rebase"));
         let mut exit = None;
         let status = loop {
             if exit.is_none() {
@@ -311,7 +313,7 @@ impl Git {
                 args.first(),
                 Some(&"log" | &"diff" | &"diff-tree" | &"status")
             ) && start.elapsed() < Duration::from_millis(100);
-            if (cancelled && !grace) || start.elapsed() >= timeout {
+            if !integrating && ((cancelled && !grace) || start.elapsed() >= timeout) {
                 #[cfg(windows)]
                 {
                     if !group.as_ref().is_some_and(process_group::stop) && exit.is_none() {
@@ -414,6 +416,43 @@ mod tests {
                 drop(helper("hold").spawn().unwrap());
             }
             _ => {}
+        }
+    }
+
+    #[test]
+    fn pull_local_commands_finish_after_deadline_and_stop() {
+        let tmp = tempfile::tempdir().unwrap();
+        let git = Git::new(tmp.path().to_owned());
+        git.read(&["init", "-q", "-b", "main"]).unwrap();
+        git.read(&[
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=a@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "base",
+        ])
+        .unwrap();
+        for command in ["merge", "rebase"] {
+            let git = Git::new(tmp.path().to_owned());
+            let args = [command, "HEAD"];
+            let child = git.start(&args, false).unwrap();
+            git.cancel.store(true, Ordering::Relaxed);
+            let (status, _, err) = git
+                .collect(
+                    child,
+                    &args,
+                    None,
+                    |pipe| read_pipe(pipe, 4096, true).map_err(|e| e.to_string()),
+                    Duration::ZERO,
+                )
+                .unwrap();
+            assert!(status.success(), "{}", String::from_utf8_lossy(&err));
+            assert!(!git.root.join(".git/index.lock").exists());
         }
     }
 

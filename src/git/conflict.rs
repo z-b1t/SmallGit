@@ -165,6 +165,7 @@ impl Git {
             return Err(UNSUPPORTED.into());
         }
         let target = File {
+            submodule: false,
             code: 'U',
             path: path.into(),
             old: None,

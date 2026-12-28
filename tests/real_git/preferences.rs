@@ -45,6 +45,48 @@ fn global_identity_uses_separate_config() {
 }
 
 #[test]
+fn pull_rebase_keeps_downloaded_target_and_local_edits() {
+    let tmp = Fixture::new();
+    let g = tmp.repo();
+    change(&g, "local", "base");
+    let other = tmp.init("remote");
+    other
+        .read(&["fetch", g.root.to_str().unwrap(), "main"])
+        .unwrap();
+    other.read(&["switch", "-C", "main", "FETCH_HEAD"]).unwrap();
+    change(&other, "incoming", "first");
+    g.read(&["remote", "add", "origin", other.root.to_str().unwrap()])
+        .unwrap();
+    write(&g, "local", "unsaved");
+    let repo = g.load(Scope::default()).unwrap();
+    let action = Action::Pull {
+        remote: repo.urls[0].clone(),
+        branch: "main".into(),
+        options: PullOptions::new(PullMode::Rebase),
+    };
+    let pull = g.start_action(repo.current(), &action).unwrap().unwrap();
+    assert_eq!(g.status().unwrap().head, *repo.current());
+    change(&other, "incoming", "second");
+    g.read(&["fetch", "origin", "main"]).unwrap();
+    g.apply_pull(pull).unwrap();
+    assert_eq!(fs::read_to_string(g.root.join("local")).unwrap(), "unsaved");
+    assert_eq!(
+        fs::read_to_string(g.root.join("incoming")).unwrap(),
+        "first"
+    );
+    let pull = g
+        .start_action(&g.status().unwrap().head, &action)
+        .unwrap()
+        .unwrap();
+    g.read(&["switch", "-c", "elsewhere"]).unwrap();
+    assert!(g.apply_pull(pull).is_err());
+    assert_eq!(
+        fs::read_to_string(g.root.join("incoming")).unwrap(),
+        "first"
+    );
+}
+
+#[test]
 fn pull_rebase_conflicts_keep_index_available_for_resolution() {
     let tmp = Fixture::new();
     let mut g = tmp.repo();

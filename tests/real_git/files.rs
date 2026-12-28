@@ -612,6 +612,7 @@ fn cold_previews_check_packed_versions_and_unfamiliar_indexes() {
     g.read(&["prune-packed"]).unwrap();
     write(&g, name, "tiny\n");
     let f = File {
+        submodule: false,
         path: name.into(),
         old: None,
         code: 'M',

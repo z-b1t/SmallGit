@@ -91,6 +91,7 @@ enum Tool {
     Apply,
     Discard,
     Repository,
+    RecoverIndexLock,
     Commit,
     Remote(Network),
     Branch,
@@ -130,6 +131,10 @@ fn run(ui: &mut Ui<'_>, s: &mut State, tool: Tool) {
         }
         Tool::Discard => dialogs::open_discard(ui, s),
         Tool::Repository => s.request(Job::Repository),
+        Tool::RecoverIndexLock => {
+            s.refresh();
+            ui.open_dialog("recover-index");
+        }
         Tool::About => ui.open_dialog("about"),
         Tool::Close => s.close_tab = true,
         Tool::Copy => ui.copy_text(s.repo.root.display()),
@@ -224,6 +229,7 @@ fn menus(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
                 ("创建或切换分支…", Branch),
                 ("合并分支…", Merge),
                 ("仓库设置…", Repository),
+                ("处理残留索引锁…", RecoverIndexLock),
             ],
         );
         menu(
@@ -483,6 +489,60 @@ pub fn welcome(ui: &mut Ui<'_>, s: &mut State, library: &mut library::Library) {
         });
     });
 }
+fn submodule_tree(
+    tree: &mut cpui::TreeUi<'_, '_, String>,
+    mut modules: &[git::Submodule],
+    start: usize,
+    forms: &mut dialogs::Forms,
+    clicked: &mut Option<(String, bool)>,
+) {
+    while let Some(module) = modules.first() {
+        let name = &module.path[start..];
+        if let Some((folder, _)) = name.split_once('/') {
+            let prefix = &module.path[..=start + folder.len()];
+            let count = modules
+                .iter()
+                .take_while(|m| m.path.starts_with(prefix))
+                .count();
+            tree.item(prefix.into(), folder)
+                .default_open(true)
+                .children(|tree| {
+                    submodule_tree(tree, &modules[..count], prefix.len(), forms, clicked);
+                });
+            modules = &modules[count..];
+            continue;
+        }
+        let entry = tree.item(module.path.clone(), name).show();
+        if entry.secondary_clicked() || entry.submitted() {
+            *clicked = Some((module.path.clone(), entry.submitted()));
+        }
+        tree.ui().context_menu(&entry).children(|ui| {
+            if ui
+                .menu_item(format_args!("打开 {name}"))
+                .icon(I::FolderOpen)
+                .clicked()
+            {
+                *clicked = Some((module.path.clone(), true));
+            }
+            if ui
+                .menu_item(format_args!("删除 {name}…"))
+                .icon(I::Trash)
+                .danger()
+                .clicked()
+            {
+                forms.submodule = Some(module.clone());
+                ui.open_dialog("delete-submodule");
+            }
+            if ui.menu_item("更改源 URL…").icon(I::Edit).clicked() {
+                forms.submodule = Some(module.clone());
+                forms.submodule_url.clone_from(&module.url);
+                ui.open_dialog("submodule-url");
+            }
+        });
+        modules = &modules[1..];
+    }
+}
+
 pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
     ui.column().fill().bg(PANEL).children(|ui| {
         ui.row()
@@ -536,13 +596,23 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
             (I::Tag, "标签"),
             (I::Cloud, "远程"),
             (I::Archive, "贮藏"),
+            (I::Folders, "子模块"),
         ];
         // Keep row mapping fixed for the current frame even when a click
         // collapses a group. CPUI measures the 32px headers as they enter view.
-        let lengths: [usize; 4] =
-            std::array::from_fn(|i| 1 + if s.open[i] { s.groups[i].len() } else { 0 });
+        let modules = &s.repo.submodules;
+        let lengths: [usize; 5] = std::array::from_fn(|i| {
+            if !s.open[i] {
+                return 1;
+            }
+            if i == s.groups.len() {
+                return 1 + usize::from(!modules.is_empty() || s.repo.submodule_error.is_some());
+            }
+            1 + s.groups[i].len()
+        });
         let mut next = None;
         let mut checkout = None;
+        let mut module_click = None;
         ui.column().fill().pt(6).children(|ui| {
             ui.list(lengths.iter().sum())
                 .estimated_row_height(27)
@@ -554,7 +624,7 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
                         k += 1;
                     }
                     if row == 0 {
-                        let count = s.groups[k].len();
+                        let count = s.groups.get(k).map_or(modules.len(), Vec::len);
                         let (icon, title) = headers[k];
                         let (_, toggle) = ui
                             .row()
@@ -578,6 +648,18 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
                         if toggle.clicked() {
                             s.open[k] = !s.open[k];
                         }
+                        return;
+                    }
+                    if k == s.groups.len() {
+                        ui.column().w_fill().pl(24).pr(8).children(|ui| {
+                            if let Some(error) = &s.repo.submodule_error {
+                                ui.text(error).w_fill().text_color(RED);
+                                return;
+                            }
+                            ui.tree(&mut s.selected_module).children(|tree| {
+                                submodule_tree(tree, modules, 0, &mut s.forms, &mut module_click);
+                            });
+                        });
                         return;
                     }
                     let r = &s.repo.refs[s.groups[k][row - 1]];
@@ -694,6 +776,13 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
                     });
                 });
         });
+        if let Some((path, open)) = module_click {
+            if open {
+                changes::open_submodule(ui, s, s.repo.root.join(&path));
+            }
+            s.selected_module = Some(path);
+            return;
+        }
         if let Some(reference) = checkout {
             s.request(Job::Write(Action::Checkout(reference)));
         } else if let Some(key) = next {

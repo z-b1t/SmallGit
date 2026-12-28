@@ -27,7 +27,7 @@ pub(super) fn remote_branch<'a>(
         .then_some((remote, branch))
 }
 
-fn display_address(url: &str) -> String {
+pub(super) fn display_address(url: &str) -> String {
     let Some((scheme, rest)) = url.split_once("://") else {
         return url.to_owned();
     };
@@ -47,6 +47,22 @@ pub struct PullOptions {
     pub commit: bool,
     pub log: bool,
     pub no_ff: bool,
+}
+
+pub struct FetchedPull {
+    head: super::Head,
+    oid: String,
+    options: PullOptions,
+}
+
+impl FetchedPull {
+    pub fn label(&self) -> &'static str {
+        match self.options.mode {
+            PullMode::FastForwardOnly => "快进本地分支",
+            PullMode::Merge => "合并到本地分支",
+            PullMode::Rebase => "对本地分支变基",
+        }
+    }
 }
 
 impl PullOptions {
@@ -202,25 +218,44 @@ impl Git {
         )
     }
 
-    pub(super) fn pull(
+    pub(super) fn fetch_pull(
         &self,
         now: &Status,
         remote: &str,
         branch: &str,
         options: PullOptions,
-    ) -> Result<()> {
+    ) -> Result<FetchedPull> {
         if let Some(reason) = now.merge_blocker(options.mode) {
             return Err(reason.into());
         }
         self.branch_name(branch)?;
-        let mut args = vec!["pull"];
+        self.write(
+            &["fetch", "--", remote, &format!("refs/heads/{branch}")],
+            None,
+        )?;
+        // A later fetch can replace FETCH_HEAD while the UI switches phases.
+        Ok(FetchedPull {
+            head: now.head.clone(),
+            oid: self.text(&["rev-parse", "--verify", "FETCH_HEAD^{commit}"])?,
+            options,
+        })
+    }
+
+    pub fn apply_pull(&self, pull: FetchedPull) -> Result<()> {
+        let now = self.status()?;
+        if now.head != pull.head {
+            return Err("下载期间分支或 HEAD 已变化，已停止拉取。".into());
+        }
+        let options = pull.options;
+        if let Some(reason) = now.merge_blocker(options.mode) {
+            return Err(reason.into());
+        }
+        let mut args = Vec::new();
         match options.mode {
-            PullMode::FastForwardOnly => {
-                args.extend(["--ff-only", "--no-rebase", "--no-autostash"])
-            }
-            PullMode::Rebase => args.extend(["--ff", "--rebase", "--autostash"]),
+            PullMode::FastForwardOnly => args.extend(["merge", "--ff-only", "--no-autostash"]),
+            PullMode::Rebase => args.extend(["rebase", "--autostash"]),
             PullMode::Merge => args.extend([
-                "--no-rebase",
+                "merge",
                 "--no-autostash",
                 "--no-edit",
                 if options.no_ff { "--no-ff" } else { "--ff" },
@@ -232,8 +267,7 @@ impl Git {
                 if options.log { "--log" } else { "--no-log" },
             ]),
         }
-        let target = format!("refs/heads/{branch}");
-        args.extend(["--", remote, &target]);
+        args.extend(["--", &pull.oid]);
         self.write(&args, None)?;
         if options.mode == PullMode::Rebase && self.status()?.conflicts > 0 {
             return Err(

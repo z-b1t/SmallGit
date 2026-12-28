@@ -104,6 +104,8 @@ pub struct Forms {
     branch: branch::Form,
     network: Option<network::Dialog>,
     pub repository: Option<repository::Form>,
+    pub submodule: Option<git::Submodule>,
+    pub submodule_url: String,
     pub batch: Option<discard::Form>,
     pub branch_base: Option<String>,
     pub merge: String,
@@ -166,10 +168,41 @@ pub fn show(ui: &mut Ui<'_>, s: &mut State) {
     ui.dialog("error").title("操作未完成").children(|ui| {
         ui.text(&s.error).text_color(RED).selectable().w_fill();
         ui.row().w_fill().justify_end().children(|ui| {
+            if s.repo.status.index_lock.is_some()
+                && ui
+                    .button("处理残留索引锁…")
+                    .outline()
+                    .disabled(s.locked())
+                    .clicked()
+            {
+                s.error.clear();
+                ui.close_dialog("error");
+                ui.open_dialog("recover-index");
+            }
             if ui.button("关闭").outline().clicked() {
                 ui.close_dialog("error");
             }
         });
+    });
+    ui.dialog("recover-index").title("处理残留索引锁").children(|ui| {
+        if s.locked() {
+            ui.text("正在检查索引锁…");
+            return;
+        }
+        if let Some(lock) = &s.repo.status.index_lock {
+            ui.text(lock.path().to_string_lossy().replace('/', std::path::MAIN_SEPARATOR_STR))
+                .selectable().w_fill();
+            ui.text("确认后会检查 Git 进程和文件占用。检查通过后，将锁文件改名备份，保留暂存区和工作区内容。").w_fill();
+            ui.text(format_args!("同目录备份文件   {}", lock.backup_name())).selectable().w_fill().muted();
+            if buttons(ui, "recover-index", "备份并解除锁定", false) {
+                s.request(Job::Write(Action::RecoverIndexLock(lock.clone())));
+            }
+            return;
+        }
+        ui.text("当前仓库没有发现 index.lock 文件。");
+        if ui.button("关闭").outline().clicked() {
+            ui.close_dialog("recover-index");
+        }
     });
     conflicts(ui, s);
 }
@@ -298,6 +331,50 @@ fn clone_repo(ui: &mut Ui<'_>, s: &mut State) {
 }
 
 fn operations(ui: &mut Ui<'_>, s: &mut State) {
+    if let Some(target) = &s.forms.submodule {
+        let locked = s.locked();
+        let delete = ui.dialog("delete-submodule").title("删除子模块").children(|ui| {
+            ui.text(&target.path).font_medium().w_fill().selectable();
+            ui.text("将移除本地工作目录，在父仓库暂存子模块删除和 .gitmodules 变更。远端仓库会保留。")
+                .w_fill();
+            buttons(ui, "delete-submodule", "确认删除", locked)
+        });
+        let save = ui
+            .dialog("submodule-url")
+            .title("更改子模块源 URL")
+            .children(|ui| {
+                ui.text(&target.path).font_medium().w_fill().selectable();
+                ui.text_input(&mut s.forms.submodule_url)
+                    .aria_label("源 URL")
+                    .placeholder("输入子模块仓库地址")
+                    .autofocus()
+                    .w_fill();
+                ui.text("将修改 .gitmodules 并同步已初始化的子模块。请在父仓库提交配置变更。")
+                    .w_fill()
+                    .muted();
+                let url = s.forms.submodule_url.trim();
+                buttons(
+                    ui,
+                    "submodule-url",
+                    "保存",
+                    locked || url.is_empty() || url == target.url,
+                )
+            });
+        let action = match (delete, save) {
+            (Some(true), _) => Some(Action::DeleteSubmodule(target.clone())),
+            (_, Some(true)) => Some(Action::SetSubmoduleUrl {
+                target: target.clone(),
+                url: s.forms.submodule_url.trim().into(),
+            }),
+            _ => None,
+        };
+        if let Some(action) = action {
+            s.request(Job::Write(action));
+        }
+        if !ui.is_dialog_open("delete-submodule") && !ui.is_dialog_open("submodule-url") {
+            s.forms.submodule = None;
+        }
+    }
     ui.dialog("merge").title("合并分支").children(|ui| {
         let status = &s.repo.status;
         branch_line(ui, &status.head, "合并到当前分支   ", "");

@@ -31,6 +31,7 @@ pub enum Job {
     DiscardDiff(File),
     Repository,
     Write(Action),
+    ApplyPull(git::FetchedPull),
     Files(Source),
     Diff(Source, File),
 }
@@ -48,6 +49,14 @@ impl Job {
             Self::Inspect(_) | Self::InspectConflict(..) | Self::InspectBatch(..) => "核对文件版本",
             Self::DiscardDiff(_) => "读取差异",
             Self::Repository => "读取仓库设置",
+            Self::Write(
+                Action::Pull { .. }
+                | Action::Remote {
+                    kind: Network::Pull,
+                    ..
+                },
+            ) => "下载远程更新",
+            Self::ApplyPull(pull) => pull.label(),
             Self::Write(a) => a.label(),
             Self::Files(_) => "读取文件",
             Self::Diff(..) => "读取差异",
@@ -74,7 +83,10 @@ impl Job {
         )
     }
     fn writing(&self) -> bool {
-        matches!(self, Self::Write(_) | Self::Publish(..) | Self::Clone(..))
+        matches!(
+            self,
+            Self::Write(_) | Self::ApplyPull(_) | Self::Publish(..) | Self::Clone(..)
+        )
     }
 }
 enum Outcome {
@@ -91,6 +103,8 @@ enum Outcome {
     Batch(Box<git::DiscardBatch>),
     DiscardDiff(Patch),
     Repository(Box<git::RepositoryConfig>),
+    Fetched(git::FetchedPull),
+    Pulled,
     Changed(Action),
     LocalStatus(&'static str, Box<git::Status>),
     Files(Vec<File>),
@@ -181,7 +195,8 @@ pub struct State {
     pub filter: String,
     pub matches: Vec<usize>,
     pub jump: bool,
-    pub open: [bool; 4],
+    pub open: [bool; 5],
+    pub selected_module: Option<String>,
     pub groups: [Vec<usize>; 4],
     pub max_column: usize,
     pub draft: String,
@@ -218,7 +233,8 @@ impl Default for State {
             filter: String::new(),
             matches: Vec::new(),
             jump: false,
-            open: [true, true, true, false],
+            open: [true, true, true, false, true],
+            selected_module: None,
             groups: Default::default(),
             max_column: 0,
             draft: String::new(),
@@ -673,6 +689,9 @@ impl State {
             return;
         };
         let result = match running.receive.try_recv() {
+            Ok(Ok(Outcome::Fetched(_))) if running.cancel.load(Ordering::Relaxed) => {
+                Err("已取消拉取，未更新本地分支。".into())
+            }
             Ok(r) => r,
             Err(mpsc::TryRecvError::Empty) => return,
             Err(_) => Err("后台任务意外退出".into()),
@@ -842,6 +861,11 @@ impl State {
                     self.scope(self.repo.scope.clone(), Focus::Work);
                 }
             }
+            Ok(Outcome::Fetched(pull)) => self.request(Job::ApplyPull(pull)),
+            Ok(Outcome::Pulled) => {
+                self.notice = "拉取成功".into();
+                self.scope(self.repo.scope.clone(), Focus::Work);
+            }
             Ok(Outcome::Changed(action)) => {
                 match action {
                     Action::Commit { .. } => {
@@ -989,7 +1013,11 @@ impl State {
                         Err(e) => Err(e),
                     }
                 }
-                Job::Write(a) => git.execute(&head, &a).map(|()| {
+                Job::ApplyPull(pull) => git.apply_pull(pull).map(|()| Outcome::Pulled),
+                Job::Write(a) => git.start_action(&head, &a).map(|pull| {
+                    if let Some(pull) = pull {
+                        return Outcome::Fetched(pull);
+                    }
                     if push && matches!(a, Action::Commit { .. }) {
                         Outcome::Committed(git.status())
                     } else if matches!(

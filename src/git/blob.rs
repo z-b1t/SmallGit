@@ -76,21 +76,22 @@ impl Git {
         self.blobs(ids, false).map(|_| ())
     }
 
-    // Query metadata in a single process. NUL-separated input preserves paths
-    // containing spaces or newlines. The output has only ASCII IDs and sizes.
     fn blobs(&self, specs: &[String], warm: bool) -> Result<Vec<Blob>> {
+        let nul = specs.iter().any(|name| name.contains(['\n', '\r']));
         let mut input = Vec::new();
         for name in specs {
             input.extend_from_slice(name.as_bytes());
-            input.push(0);
+            input.push(if nul { 0 } else { b'\n' });
         }
-        // Do not fetch objects just because a partial clone was opened.
-        let args = if warm {
-            &["--no-lazy-fetch", "cat-file", "--batch-check", "-z"][..]
-        } else {
-            &["cat-file", "--batch-check", "-z"][..]
-        };
-        let bytes = self.run(args, Some(&input), 64 * 1024, false)?;
+        let mut args = Vec::new();
+        if warm {
+            args.push("--no-lazy-fetch");
+        }
+        args.extend(["cat-file", "--batch-check"]);
+        if nul {
+            args.push("-z");
+        }
+        let bytes = self.run(&args, Some(&input), 64 * 1024, false)?;
         let lines = std::str::from_utf8(&bytes).map_err(|_| INVALID)?.lines();
         let blobs = lines.map(Blob::parse).collect::<Result<Vec<_>>>()?;
         if blobs.len() != specs.len() {

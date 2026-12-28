@@ -204,8 +204,12 @@ impl Git {
             && let Ok(meta) = self.root.join(&file.path).symlink_metadata()
         {
             if meta.is_dir() {
-                if untracked || !self.root.join(&file.path).join(".git").exists() {
+                if !file.submodule || !self.root.join(&file.path).join(".git").exists() {
                     return Ok(Patch::note("嵌套仓库或目录，请在仓库内处理。"));
+                }
+                let changes = self.text(&["-C", &file.path, "status", "--short"])?;
+                if untracked {
+                    return Ok(Patch::note(&changes));
                 }
                 let diff = self.text(&[
                     "diff",
@@ -215,7 +219,6 @@ impl Git {
                     "--",
                     &file.path,
                 ])?;
-                let changes = self.text(&["-C", &file.path, "status", "--short"])?;
                 return Ok(Patch::note(&format!("{diff}\n{changes}")));
             }
             if meta.len() > super::blob::PREVIEW_BYTES {
@@ -224,7 +227,7 @@ impl Git {
         }
         // The old side may be huge even when the current file is tiny
         // or gone. Limit the objects before Git expands either side.
-        if self.preview_too_large(src, file)? {
+        if !file.submodule && self.preview_too_large(src, file)? {
             return Ok(Patch::note("Git 文件版本超过 8 MiB，已跳过预览。"));
         }
         let context = format!("--unified={}", self.settings.context);
@@ -238,6 +241,9 @@ impl Git {
             "--src-prefix=a/",
             "--dst-prefix=b/",
         ];
+        if file.submodule {
+            args.extend(["--submodule=short", "--ignore-submodules=none"]);
+        }
         if self.settings.ignore_space {
             args.push("--ignore-all-space");
         }

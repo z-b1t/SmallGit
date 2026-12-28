@@ -280,6 +280,14 @@ fn conflict_menu(
     choice
 }
 
+pub(super) fn open_submodule(ui: &mut Ui<'_>, s: &mut State, path: PathBuf) {
+    if !path.join(".git").exists() {
+        ui.toast("本地没有可打开的子仓库，请先初始化子模块。");
+        return;
+    }
+    s.open_path(path);
+}
+
 fn section(ui: &mut Ui<'_>, s: &mut State, source: Source) {
     let count = s.list(&source).len();
     let editable = !matches!(source, Source::History { .. });
@@ -338,6 +346,7 @@ fn section(ui: &mut Ui<'_>, s: &mut State, source: Source) {
     let mut stage = None;
     let mut conflict = None;
     let mut discard = None;
+    let mut open_repo = None;
     let mut external = None;
     ui.list(rows)
         .row_height(if editable { 24 } else { 26 })
@@ -399,6 +408,10 @@ fn section(ui: &mut Ui<'_>, s: &mut State, source: Source) {
                         "取消暂存"
                     };
                     ui.context_menu(&r).children(|ui| {
+                        if f.submodule && f.code != 'D' && ui.menu_item("打开子仓库").clicked()
+                        {
+                            open_repo = Some(s.repo.root.join(&f.path));
+                        }
                         if ui.menu_item("查看差异").icon(I::FileCode).clicked() {
                             clicked = Some(i);
                         }
@@ -429,11 +442,15 @@ fn section(ui: &mut Ui<'_>, s: &mut State, source: Source) {
                             }
                         }
                         ui.menu_separator();
-                        if editable && f.code != 'D' && ui.menu_item("用外部编辑器打开").clicked()
+                        if editable
+                            && !f.submodule
+                            && f.code != 'D'
+                            && ui.menu_item("用外部编辑器打开").clicked()
                         {
                             external = Some(external::Open::Editor(Some(f.path.clone())));
                         }
-                        if f.code != 'U' && ui.menu_item("用外部工具比较").clicked() {
+                        if !f.submodule && f.code != 'U' && ui.menu_item("用外部工具比较").clicked()
+                        {
                             external = Some(external::Open::Compare(source.clone(), f.clone()));
                         }
                         if editable
@@ -454,6 +471,10 @@ fn section(ui: &mut Ui<'_>, s: &mut State, source: Source) {
                     }
                 });
         });
+    if let Some(path) = open_repo {
+        open_submodule(ui, s, path);
+        return;
+    }
     if let Some(tool) = external {
         external::open(ui, s, tool);
     } else if let Some((path, op)) = conflict {
@@ -683,6 +704,21 @@ fn diff(ui: &mut Ui<'_>, s: &mut State) {
             }
         });
     rule(ui);
+    if f.submodule && f.code != 'D' {
+        let open = ui.row().w_fill().h(34).px(8).gap(8).children(|ui| {
+            let clicked = ui.button("打开子仓库").small().clicked();
+            ui.text("在子仓库查看并提交文件，再回到父仓库暂存并提交指针。")
+                .w_fill()
+                .truncate()
+                .text_size(12)
+                .muted();
+            clicked
+        });
+        if open {
+            open_submodule(ui, s, s.repo.root.join(&f.path));
+            return;
+        }
+    }
     if !patch.note.is_empty() {
         center(ui, &patch.note);
         s.editor.hide_numbers = hide_numbers;

@@ -159,6 +159,7 @@ impl App for Desktop {
             "branch",
             "network",
             "repository",
+            "recover-index",
             "discard-files",
             "confirm-discard",
             "confirm-force",

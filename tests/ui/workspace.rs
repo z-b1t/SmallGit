@@ -273,6 +273,7 @@ fn file_views_are_invalidated_even_when_the_file_count_stays_the_same() {
     state.editor.search = "OLD".into();
     let mut repo = Repo::default();
     Arc::get_mut(&mut repo.status).unwrap().work.push(File {
+        submodule: false,
         code: 'R',
         path: "after".into(),
         old: Some("old".into()),
@@ -287,6 +288,7 @@ fn file_views_are_invalidated_even_when_the_file_count_stays_the_same() {
     assert!(state.file_view(&Source::Index).rows.is_empty());
     let mut repo = Repo::default();
     Arc::get_mut(&mut repo.status).unwrap().work.push(File {
+        submodule: false,
         code: 'M',
         path: "other".into(),
         old: None,
@@ -306,6 +308,7 @@ fn large_first_search_preserves_indices_across_sort_and_filter_changes() {
     let mut state = State::default();
     Arc::get_mut(&mut state.repo.status).unwrap().work = (0..16_385)
         .map(|i| File {
+            submodule: false,
             code: 'M',
             path: format!("dir/{:05}", 16_385 - i),
             old: matches!(i, 42 | 16_380).then(|| "旧名-File".into()),
@@ -347,6 +350,7 @@ fn latest_query_and_snapshot_win_while_indexing_large_lists() {
         status.work = (0..20_000)
             .rev()
             .map(|i| File {
+                submodule: false,
                 path: format!("{name}/{i:05}"),
                 code: 'U',
                 old: None,

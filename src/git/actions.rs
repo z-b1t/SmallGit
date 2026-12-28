@@ -53,6 +53,12 @@ pub enum Action {
         target: Reference,
     },
     Configure(Box<super::RepositoryConfig>),
+    RecoverIndexLock(super::IndexLock),
+    DeleteSubmodule(super::Submodule),
+    SetSubmoduleUrl {
+        target: super::Submodule,
+        url: String,
+    },
     DiscardBatch(Box<super::DiscardBatch>),
     Conflict(Box<super::ConflictPlan>),
     Hunk(super::HunkOp, super::Hunk),
@@ -111,6 +117,9 @@ impl Action {
             Self::DeleteBranch(_) => "删除分支",
             Self::DeleteRemote { .. } => "删除远程分支",
             Self::Configure(_) => "保存仓库设置",
+            Self::RecoverIndexLock(_) => "备份并解除索引锁",
+            Self::DeleteSubmodule(_) => "删除子模块",
+            Self::SetSubmoduleUrl { .. } => "更改子模块源 URL",
             Self::DiscardBatch(_) => "丢弃更改",
             Self::Conflict(plan) => plan.op().label(),
             Self::Hunk(super::HunkOp::Stage, _) => "暂存区块",
@@ -179,6 +188,17 @@ pub(super) fn checked_paths<'a>(current: &[File], selected: &'a [File]) -> Resul
 
 impl Git {
     pub fn execute(&self, expected: &Head, action: &Action) -> Result<()> {
+        if let Some(pull) = self.start_action(expected, action)? {
+            self.apply_pull(pull)?;
+        }
+        Ok(())
+    }
+
+    pub fn start_action(
+        &self,
+        expected: &Head,
+        action: &Action,
+    ) -> Result<Option<super::FetchedPull>> {
         let now = self.status()?;
         if now.head != *expected {
             return Err("分支或 HEAD 已发生变化，请确认刷新后的仓库再试。".into());
@@ -212,7 +232,9 @@ impl Git {
                 options,
             } => {
                 self.check_remote(remote)?;
-                self.pull(&now, &remote.name, branch, *options)?;
+                return self
+                    .fetch_pull(&now, &remote.name, branch, *options)
+                    .map(Some);
             }
             Action::Push {
                 remote,
@@ -221,6 +243,35 @@ impl Git {
             } => self.push_branches(remote, branches, *tags)?,
             Action::DeleteRemote { remote, target } => self.delete_remote(remote, target)?,
             Action::Configure(config) => self.configure(config)?,
+            Action::RecoverIndexLock(lock) => {
+                if now.index_lock.as_ref() != Some(lock) {
+                    return Err("索引锁已变化或已释放，请刷新后重新检查。".into());
+                }
+                lock.recover()?;
+            }
+            Action::DeleteSubmodule(target) => {
+                self.check_submodule(target)?;
+                self.write(&["rm", "--", &target.path], None)?;
+            }
+            Action::SetSubmoduleUrl { target, url } => {
+                let relative = url.starts_with("./") || url.starts_with("../");
+                if !relative || url.chars().any(char::is_control) {
+                    Self::validate_url(url)?;
+                }
+                self.check_submodule(target)?;
+                self.write(
+                    &[
+                        "config",
+                        "--file",
+                        ".gitmodules",
+                        &format!("submodule.{}.url", target.name),
+                        url,
+                    ],
+                    None,
+                )?;
+                self.write(&["submodule", "sync", "--", &target.path], None)
+                    .map_err(|e| format!(".gitmodules 已更新，但本地同步失败。\n{e}"))?;
+            }
             Action::DiscardBatch(plan) => self.discard_batch(&now, plan)?,
             Action::Conflict(plan) => self.resolve_conflict(&now, plan)?,
             Action::CreateBranch {
@@ -350,12 +401,16 @@ impl Git {
                     Network::Fetch => {
                         self.write(&["fetch", remote], None)?;
                     }
-                    Network::Pull => self.pull(
-                        &now,
-                        remote,
-                        branch,
-                        super::PullOptions::new(self.settings.pull),
-                    )?,
+                    Network::Pull => {
+                        return self
+                            .fetch_pull(
+                                &now,
+                                remote,
+                                branch,
+                                super::PullOptions::new(self.settings.pull),
+                            )
+                            .map(Some);
+                    }
                     Network::Push => {
                         let spec = format!("refs/heads/{}:refs/heads/{branch}", now.head.branch);
                         let mut args = vec!["push", "--no-force", "--no-follow-tags"];
@@ -368,7 +423,7 @@ impl Git {
                 }
             }
         }
-        Ok(())
+        Ok(None)
     }
     pub(super) fn branch_name(&self, name: &str) -> Result<()> {
         if name.starts_with('-')

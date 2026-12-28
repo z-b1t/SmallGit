@@ -4,6 +4,7 @@ mod conflict;
 pub use blob::EXTERNAL_BYTES;
 mod discard;
 mod identity;
+mod index_lock;
 mod network;
 mod operations;
 mod patch;
@@ -17,11 +18,12 @@ pub use actions::{Action, CommitOptions, Network, StashScope};
 pub use conflict::{ConflictOp, ConflictPlan, Stages};
 pub use discard::DiscardBatch;
 pub use identity::Identity;
-pub use network::{PullOptions, PushBranch, RemoteUrl};
+pub use index_lock::IndexLock;
+pub use network::{FetchedPull, PullOptions, PushBranch, RemoteUrl};
 pub use operations::DiscardPlan;
 pub use patch::{Hunk, HunkOp, Patch, Source};
 pub use process::{Git, Result};
-pub use repository::{RemoteEdit, RepositoryConfig};
+pub use repository::{RemoteEdit, RepositoryConfig, Submodule};
 pub use status::{File, Head, Status, StatusSummary};
 use std::{collections::HashMap, path::PathBuf};
 
@@ -104,6 +106,8 @@ pub struct Repo {
     pub root: PathBuf,
     pub status: std::sync::Arc<Status>,
     pub refs: Vec<Reference>,
+    pub submodules: Vec<Submodule>,
+    pub submodule_error: Option<String>,
     pub remotes: Vec<String>,
     pub urls: Vec<RemoteUrl>,
     pub log: Vec<Commit>,
@@ -365,6 +369,10 @@ impl Git {
         {
             scope.reference = None;
         }
+        let (submodules, submodule_error) = match repo.submodules() {
+            Ok(modules) => (modules, None),
+            Err(error) => (Vec::new(), Some(error)),
+        };
         let mut data = Repo {
             comparison: None,
             author,
@@ -372,6 +380,8 @@ impl Git {
             root: repo.root.clone(),
             status: status.into(),
             refs,
+            submodules,
+            submodule_error,
             remotes: urls.iter().map(|url| url.name.clone()).collect(),
             urls,
             log: Vec::new(),

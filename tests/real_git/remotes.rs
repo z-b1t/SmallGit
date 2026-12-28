@@ -1,6 +1,82 @@
 use super::*;
 
 #[test]
+fn submodule_url_and_removal_use_the_selected_path() {
+    let tmp = Fixture::new();
+    let g = tmp.repo();
+    let source = tmp.init("source");
+    change(&source, "data", "initial");
+    let path = "assets/配置 [1]";
+    g.read(&[
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "--name",
+        "config.shared",
+        "--",
+        source.root.to_str().unwrap(),
+        path,
+    ])
+    .unwrap();
+    commit(&g, "add submodule");
+    let repo = g.load(Scope::default()).unwrap();
+    assert!(repo.status.clean());
+    assert_eq!(repo.submodules.len(), 1);
+    let target = &repo.submodules[0];
+    assert_eq!(target.path, path);
+    let child = Git::new(g.root.join(path));
+    let url = "https://example.invalid/new.git";
+    act(
+        &g,
+        Action::SetSubmoduleUrl {
+            target: target.clone(),
+            url: url.into(),
+        },
+    );
+    assert_eq!(child.text(&["remote", "get-url", "origin"]).unwrap(), url);
+    assert_eq!(
+        g.text(&["config", "submodule.config.shared.url"]).unwrap(),
+        url
+    );
+    stage(&g, true);
+    commit(&g, "update url");
+    let current = g.load(Scope::default()).unwrap();
+    assert_eq!(current.submodules[0].url, url);
+    assert!(
+        g.execute(current.current(), &Action::DeleteSubmodule(target.clone()))
+            .is_err()
+    );
+    let remove = Action::DeleteSubmodule(current.submodules[0].clone());
+    write(&child, "data", "local change");
+    assert!(g.execute(current.current(), &remove).is_err());
+    assert_eq!(
+        fs::read_to_string(child.root.join("data")).unwrap(),
+        "local change"
+    );
+    write(&child, "data", "initial");
+    act(&g, remove);
+    let updated = g.load(Scope::default()).unwrap();
+    assert!(updated.submodules.is_empty());
+    assert!(!child.root.exists());
+    assert!(
+        updated
+            .status
+            .staged
+            .iter()
+            .any(|f| f.path == path && f.code == 'D')
+    );
+    assert!(
+        updated
+            .status
+            .staged
+            .iter()
+            .any(|f| f.path == ".gitmodules")
+    );
+    assert!(source.root.join("data").exists());
+}
+
+#[test]
 fn local_remote_fast_forward_and_reject_divergence() {
     let t = Fixture::new();
     let a = t.repo();
