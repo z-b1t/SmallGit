@@ -16,6 +16,7 @@ const TAB_COLORS: [(&str, u32); 8] = [
 
 pub(super) fn parked_bytes(tab: &State) -> usize {
     preload::estimate_bytes(&tab.repo, &tab.patch)
+        + tab.details.info.message.len()
         + tab.files.iter().map(preload::file_bytes).sum::<usize>()
         + (tab.files.capacity() - tab.files.len()) * size_of::<File>()
 }

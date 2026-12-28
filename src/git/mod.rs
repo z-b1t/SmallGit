@@ -62,6 +62,42 @@ pub struct Commit {
     pub labels: Vec<usize>,
     pub graph: graph::Row,
 }
+
+#[derive(Default)]
+pub struct CommitDetails {
+    pub email: String,
+    pub committer: String,
+    pub date: String,
+    pub message: String,
+}
+
+impl Git {
+    pub fn commit_details(&self, oid: &str) -> Result<CommitDetails> {
+        let text = self.text(&[
+            "log",
+            "-1",
+            "--no-notes",
+            "--no-patch",
+            "--encoding=UTF-8",
+            "--date=format:%Y-%m-%d %H:%M:%S",
+            "--format=%ae%x00%cn%x00%cd%x00%B",
+            oid,
+            "--",
+        ])?;
+        let mut fields = text.splitn(4, '\0');
+        let mut field = || fields.next().map(str::to_owned).ok_or("提交详情不完整");
+        Ok(CommitDetails {
+            email: field()?,
+            committer: field()?,
+            date: field()?
+                .replacen('-', "年", 1)
+                .replacen('-', "月", 1)
+                .replacen(' ', "日 ", 1),
+            message: field()?,
+        })
+    }
+}
+
 impl Commit {
     // Preserve searches spanning fields without storing a second lowercased
     // copy of every loaded commit when no search is active.

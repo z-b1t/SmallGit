@@ -696,6 +696,12 @@ fn differences(ui: &mut Ui<'_>, v: &mut Settings) {
             "同时显示修改前后的行号。",
             &mut v.line_numbers,
         );
+        toggle(
+            ui,
+            "显示空白字符",
+            "用浅色圆点标出空格和制表符，不影响复制和暂存。",
+            &mut v.show_spaces,
+        );
         choice(
             ui,
             "上下文行数",
@@ -742,36 +748,18 @@ fn diff_preview(ui: &mut Ui<'_>, v: &Settings) {
         .rounded(5)
         .children(|ui| {
             let mut row = |number: usize, kind: char, text: &str| {
-                let (background, foreground) = match kind {
-                    '-' => (Color::hex(0xffe8e8), Color::hex(0x9b2430)),
-                    '+' => (Color::hex(0xe2f8e9), Color::hex(0x116338)),
-                    _ => (WHITE, INK),
-                };
-                ui.row()
-                    .w_fill()
-                    .h(21)
-                    .px(10)
-                    .gap(9)
-                    .mono()
-                    .text_size(13)
-                    .bg(background)
-                    .children(|ui| {
-                        if v.line_numbers {
-                            for show in [kind != '+', kind != '-'] {
-                                ui.text(if show {
-                                    number.to_string()
-                                } else {
-                                    String::new()
-                                })
-                                .w(18)
-                                .text_align(cpui::Align::End)
-                                .text_color(MUTED)
-                                .text_size(12);
-                            }
-                        }
-                        ui.text(kind).w(10).text_color(foreground);
-                        ui.text(text).text_color(foreground);
-                    });
+                let numbers = [
+                    (kind != '+').then_some(number),
+                    (kind != '-').then_some(number),
+                ];
+                changes::code_line(
+                    ui,
+                    v.line_numbers.then_some(numbers),
+                    kind,
+                    text,
+                    v.show_spaces,
+                    0.,
+                );
             };
             let context = v.context.min(before.len());
             let first_change = if v.ignore_space { 3 } else { 2 };

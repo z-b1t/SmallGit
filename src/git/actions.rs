@@ -62,6 +62,11 @@ pub enum Action {
     DiscardBatch(Box<super::DiscardBatch>),
     Conflict(Box<super::ConflictPlan>),
     Hunk(super::HunkOp, super::Hunk),
+    Reverse {
+        source: super::Source,
+        file: File,
+        hunk: Option<usize>,
+    },
     Checkout(Reference),
     StageMany {
         files: Vec<File>,
@@ -125,6 +130,8 @@ impl Action {
             Self::Hunk(super::HunkOp::Stage, _) => "暂存区块",
             Self::Hunk(super::HunkOp::Unstage, _) => "取消暂存区块",
             Self::Hunk(super::HunkOp::Discard, _) => "丢弃区块",
+            Self::Reverse { hunk: Some(_), .. } => "回滚区块",
+            Self::Reverse { hunk: None, .. } => "回滚整个文件",
             Self::Stage { add: true, .. } | Self::StageMany { add: true, .. } => "暂存",
             Self::Stage { add: false, .. } | Self::StageMany { add: false, .. } => "取消暂存",
             Self::Checkout(_) => "切换分支",
@@ -333,6 +340,7 @@ impl Git {
                 self.write(&["branch", "-d", "--", &target.name], None)?;
             }
             Action::Hunk(op, hunk) => self.apply_hunk(&now, *op, hunk)?,
+            Action::Reverse { source, file, hunk } => self.reverse(&now, source, file, *hunk)?,
             Action::Stage { file, add } => self.stage(&now, file.as_ref(), *add)?,
             Action::Checkout(reference) => self.checkout(&now, reference)?,
             Action::StageMany { files, add } => self.stage_many(&now, files, *add)?,

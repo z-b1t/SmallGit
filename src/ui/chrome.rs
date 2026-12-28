@@ -828,7 +828,7 @@ pub fn progress(ui: &mut Ui<'_>, s: &State) {
 }
 
 fn show_footer(s: &State) -> bool {
-    !s.restoring() && (!s.files_only || !s.ready() || s.network_running())
+    !s.restoring() && ((!s.files_only && s.commit.is_none()) || !s.ready() || s.network_running())
 }
 
 pub fn workspace_height(ui: &Ui<'_>, s: &State) -> f32 {
@@ -871,10 +871,7 @@ pub fn footer(ui: &mut Ui<'_>, s: &State) {
                 }
                 divider(ui);
                 if let Some(i) = s.commit {
-                    ui.text(format_args!(
-                        "历史提交 {}  ·  只读",
-                        git::short(&s.repo.log[i].oid)
-                    ));
+                    ui.text(format_args!("历史提交 {}", git::short(&s.repo.log[i].oid)));
                 } else {
                     ui.text(format_args!(
                         "已暂存 {}    未暂存 {}",

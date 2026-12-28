@@ -54,7 +54,8 @@ struct Desktop {
     state: State,
     sidebar: f32,
     lower: f32,
-    detail_width: f32,
+    detail_height: f32,
+    detail_ratio: f32,
     history_columns: history::Columns,
 }
 impl Desktop {
@@ -77,7 +78,8 @@ impl Desktop {
             state,
             sidebar: 206.,
             lower: 330.,
-            detail_width: 460.,
+            detail_height: 449.,
+            detail_ratio: 0.5,
             history_columns: history::Columns::default(),
         }
     }
@@ -256,7 +258,11 @@ impl App for Desktop {
                                         composer::workspace(ui, s, None);
                                     } else {
                                         let lower = self.lower;
-                                        ui.resizable(&mut self.lower)
+                                        let height = match s.commit {
+                                            Some(_) => &mut self.detail_height,
+                                            None => &mut self.lower,
+                                        };
+                                        ui.resizable(height)
                                             .vertical()
                                             .size_second()
                                             .min(195)
@@ -270,7 +276,7 @@ impl App for Desktop {
                                                         ui,
                                                         s,
                                                         i,
-                                                        &mut self.detail_width,
+                                                        &mut self.detail_ratio,
                                                     );
                                                 } else {
                                                     composer::workspace(ui, s, Some(lower));
@@ -366,8 +372,19 @@ impl App for Desktop {
     }
 }
 
+const CODE_FONT: cpui::FontKind = cpui::FontKind::Custom(0);
+
+fn fonts() -> cpui::FontSet {
+    let mut fonts = cpui::FontSet::default();
+    fonts.add(cpui::FontStack::monospaced(vec![cpui::FontSpec::Name(
+        "Consolas".into(),
+    )]));
+    fonts
+}
+
 pub(super) fn run(path: Option<PathBuf>) -> Result<(), cpui::Error> {
     let options = Options::new("SmallGit")
+        .fonts(fonts())
         .icon(APP_ICON.clone())
         .theme(theme())
         .decorations(!cfg!(windows))

@@ -36,7 +36,13 @@ pub fn open_discard(ui: &mut Ui<'_>, s: &mut State) {
 }
 
 impl Form {
-    fn files(&mut self, ui: &mut Ui<'_>, files: &[File], height: f32) -> Option<Job> {
+    fn files(
+        &mut self,
+        ui: &mut Ui<'_>,
+        files: &[File],
+        height: f32,
+        show_spaces: bool,
+    ) -> Option<Job> {
         let view = self.index.view(files, &self.query, self.by_path);
         let can_select = |i: usize| files[i].can_discard() || files[i].code == '?';
         ui.row()
@@ -169,7 +175,7 @@ impl Form {
                             .text_color(RED);
                     });
                     if self.patch.note.is_empty() {
-                        changes::patch_view(ui, &f.path, f, &self.patch, false, None);
+                        changes::patch_view(ui, &f.path, f, &self.patch, false, show_spaces, None);
                     } else {
                         center(ui, &self.patch.note);
                     }
@@ -287,7 +293,7 @@ pub(super) fn show(ui: &mut Ui<'_>, s: &mut State) {
                     ui.text("将丢失上述所有修改，包括已暂存的新文件。未跟踪文件和忽略的文件会保留。").w_fill().text_color(RED);
                 });
             } else {
-                job = form.files(ui, &status.work, (height - 320.).clamp(160., 286.));
+                job = form.files(ui, &status.work, (height - 320.).clamp(160., 286.), s.settings.show_spaces);
             }
             rule(ui);
             ui.row().w_fill().h(41).px(9).gap(7).children(|ui| {

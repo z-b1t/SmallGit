@@ -43,7 +43,7 @@ impl Hunk {
         let end = first.saturating_add(span.count.saturating_sub(1));
         format!("块 {} · 行 {first}–{end}", self.number)
     }
-    fn isolated_patch(&self, op: HunkOp) -> Vec<u8> {
+    fn isolated_patch(&self, reverse: bool) -> Vec<u8> {
         let mut part = Vec::new();
         let mut n = 0;
         for line in self.raw.split_inclusive(|&c| c == b'\n') {
@@ -56,10 +56,9 @@ impl Hunk {
                     // git apply searches from the destination line. Earlier hunks are
                     // absent, so anchor both sides to the actual input file. Otherwise
                     // repeated context may silently match a different occurrence.
-                    let start = if op == HunkOp::Stage {
-                        self.old.start
-                    } else {
-                        self.new.start
+                    let start = match reverse {
+                        true => self.new.start,
+                        false => self.old.start,
                     };
                     part.extend_from_slice(
                         format!(
@@ -271,7 +270,6 @@ impl Git {
         let mut patch = Patch::parse(&bytes);
         // Filtered context can differ from the real content. Never apply it.
         if !self.settings.ignore_space
-            && !matches!(src, Source::History { .. })
             && file.old.is_none()
             && !patch.headers.is_empty()
             && let Ok(text) = std::str::from_utf8(&bytes)
@@ -311,7 +309,7 @@ impl Git {
             // usual filters and line-ending conversion, never reverse it on disk.
             return self.stage(status, Some(&hunk.file), true);
         }
-        let part = hunk.isolated_patch(op);
+        let part = hunk.isolated_patch(op != HunkOp::Stage);
         let mut args = vec!["apply", "--whitespace=nowarn"];
         if op != HunkOp::Discard {
             args.push("--cached");
@@ -322,5 +320,75 @@ impl Git {
         args.push("-");
         self.write(&args, Some(part))?;
         Ok(())
+    }
+
+    pub(super) fn reverse(
+        &self,
+        status: &Status,
+        source: &Source,
+        file: &File,
+        hunk: Option<usize>,
+    ) -> Result<()> {
+        let (oid, parent) = match source {
+            Source::History { oid, parent } => (oid, parent),
+            _ => return Err("只能回滚历史提交的改动。".into()),
+        };
+        if file.submodule {
+            return Err("子模块指针不能作为普通文件回滚。".into());
+        }
+        let mut paths = Vec::new();
+        file.paths(&mut paths);
+        if paths.iter().any(|path| status.unmerged.contains_key(*path)) {
+            return Err("请先解决该文件的合并冲突。".into());
+        }
+        if status
+            .work
+            .iter()
+            .any(|f| f.code == '?' && paths.contains(&f.path.as_str()))
+        {
+            return Err("同名未跟踪文件已存在，无法回滚。".into());
+        }
+        let bytes = match hunk {
+            Some(n) => self
+                .patch(source, file)?
+                .hunk(file, n)
+                .ok_or("无法回滚该区块，请重新选择。")?
+                .isolated_patch(true),
+            None => {
+                let mut args = vec![
+                    "diff-tree",
+                    "--root",
+                    "--no-commit-id",
+                    "-r",
+                    "-p",
+                    "-M",
+                    "--binary",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--no-color",
+                    "--src-prefix=a/",
+                    "--dst-prefix=b/",
+                ];
+                args.extend(parent.as_deref());
+                args.extend([oid.as_str(), "--"]);
+                args.extend(paths);
+                let patch = self.read(&args)?;
+                // A Git pathspec can also match descendants when a file became a directory.
+                if !patch.starts_with(b"diff --git ")
+                    || patch
+                        .split(|&b| b == b'\n')
+                        .skip(1)
+                        .any(|l| l.starts_with(b"diff --git "))
+                {
+                    return Err("无法单独回滚这个文件。".into());
+                }
+                patch
+            }
+        };
+        self.write(
+            &["apply", "--reverse", "--whitespace=nowarn", "-"],
+            Some(bytes),
+        )
+        .map_err(|e| format!("当前工作区无法应用这次回滚，请核对文件内容。\n{e}"))
     }
 }

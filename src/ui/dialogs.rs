@@ -112,6 +112,7 @@ pub struct Forms {
     pub merge_mode: git::MergeMode,
     pub stash_oid: String,
     pub discard: Option<git::DiscardPlan>,
+    pub reverse: Option<Action>,
     pub conflict: Option<Box<git::ConflictPlan>>,
     pub stash_message: String,
     stash: stash::Form,
@@ -331,6 +332,36 @@ fn clone_repo(ui: &mut Ui<'_>, s: &mut State) {
 }
 
 fn operations(ui: &mut Ui<'_>, s: &mut State) {
+    if let Some(
+        action @ Action::Reverse {
+            source: Source::History { oid, .. },
+            file,
+            hunk,
+        },
+    ) = &s.forms.reverse
+    {
+        let confirm = ui.dialog("reverse").title(action.label()).children(|ui| {
+            ui.text(file.label()).font_semibold().w_fill().selectable();
+            let target = match (file.code, hunk) {
+                ('A', _) => "新增了这个文件。回滚将删除它".to_owned(),
+                ('D', _) => "删除了这个文件。回滚将恢复它".to_owned(),
+                ('R', _) => "重命名了这个文件。回滚将恢复原路径并撤销该次改动".to_owned(),
+                (_, Some(n)) => format!("对这个文件的改动中，只撤销第 {n} 个区块"),
+                (_, None) => "对这个文件的改动将全部撤销".to_owned(),
+            };
+            ui.text(format!("提交 {} {target}。", git::short(oid)))
+                .w_fill();
+            ui.text("结果保留在工作区，暂存区和提交历史保持不变。")
+                .w_fill();
+            buttons(ui, "reverse", "确认回滚", s.locked())
+        });
+        if confirm == Some(true) {
+            s.request(Job::Write(action.clone()));
+        }
+        if !ui.is_dialog_open("reverse") {
+            s.forms.reverse = None;
+        }
+    }
     if let Some(target) = &s.forms.submodule {
         let locked = s.locked();
         let delete = ui.dialog("delete-submodule").title("删除子模块").children(|ui| {

@@ -1,6 +1,50 @@
 use super::*;
 
 #[test]
+fn reverse_history_uses_the_clicked_file_and_selected_hunk() {
+    let (_tmp, g) = fixture();
+    for value in ["before", "after"] {
+        for path in ["a.txt", "b.txt"] {
+            fs::write(g.root.join(path), format!("{path} {value}\n")).unwrap();
+        }
+        g.read(&["add", "."]).unwrap();
+        g.read(&["commit", "-qm", value]).unwrap();
+    }
+    let mut w = WindowTest {
+        app: Desktop::new(Some(g.root.clone())),
+        ctx: Context::new(Theme {
+            motion: 0.,
+            ..theme()
+        }),
+        screen: Offscreen::with_fonts(1400., 860., 1., &fonts()).unwrap(),
+    };
+    w.wait();
+    w.app.state.select(Some(0));
+    w.wait();
+    let read = |name: &str| fs::read_to_string(g.root.join(name)).unwrap();
+    assert_eq!(w.app.state.selected_file().unwrap().path, "a.txt");
+    w.screenshot("history-reverse");
+    let b = w.control_rect(Role::Label, "b.txt", 0);
+    w.context(b.x0 as f32 + 8., b.y0 as f32 + 5.);
+    w.screenshot("history-reverse-menu");
+    w.click_control(Role::MenuItem, "回滚整个文件…");
+    w.click_control(Role::Button, "确认回滚");
+    assert_eq!(read("b.txt"), "b.txt before\n");
+    assert_eq!(read("a.txt"), "a.txt after\n");
+    w.app.state.select(Some(0));
+    w.wait();
+    w.click_control(Role::Button, "回滚区块");
+    w.click_control(Role::Button, "取消");
+    assert_eq!(read("a.txt"), "a.txt after\n");
+    w.click_control(Role::Button, "回滚区块");
+    w.screenshot("history-reverse-confirm");
+    w.click_control(Role::Button, "确认回滚");
+    assert_eq!(read("a.txt"), "a.txt before\n");
+    assert_eq!(g.status().unwrap().work.len(), 2);
+    assert!(g.status().unwrap().staged.is_empty());
+}
+
+#[test]
 fn workspace_hunks_keep_the_index_and_worktree_separate() {
     let (_tmp, g) = fixture();
     let path = "开发说明.md";
@@ -16,12 +60,23 @@ fn workspace_hunks_keep_the_index_and_worktree_separate() {
     let mut w = WindowTest {
         app: Desktop::new(Some(g.root.clone())),
         ctx: Context::new(theme()),
-        screen: Offscreen::new(1400., 860., 1.).unwrap(),
+        screen: Offscreen::with_fonts(1400., 860., 1., &fonts()).unwrap(),
     };
     w.wait();
     assert!(!w.app.state.files_only);
     assert_eq!(w.app.state.patch.headers.len(), 2);
+    let edge = w.control_rect(Role::Button, "差异显示设置", 0).x1;
+    assert_eq!(edge, 1396.);
+    assert_eq!(w.control_rect(Role::Button, "丢弃区块", 1).x1, edge);
     w.screenshot("workspace-hunks");
+    w.screen = Offscreen::with_fonts(1400., 620., 1., &fonts()).unwrap();
+    w.wait();
+    w.screenshot("workspace-hunks-scrollbar");
+    let bar_edge = w.control_rect(Role::Button, "差异显示设置", 0).x1;
+    assert_eq!(w.control_rect(Role::Button, "丢弃区块", 0).x1, bar_edge);
+    assert!(bar_edge < edge);
+    w.screen = Offscreen::with_fonts(1400., 860., 1., &fonts()).unwrap();
+    w.wait();
     w.click_nth(Role::Button, "暂存区块", 1);
     let index = || g.read(&["show", &format!(":{path}")]).unwrap();
     assert_eq!(index(), last.as_bytes());
@@ -71,7 +126,7 @@ fn hunk_buttons_stay_visible_when_scrolling_wide_diffs() {
     let mut w = WindowTest {
         app: Desktop::new(Some(g.root.clone())),
         ctx: Context::new(theme()),
-        screen: Offscreen::new(960., 620., 1.).unwrap(),
+        screen: Offscreen::with_fonts(960., 620., 1., &fonts()).unwrap(),
     };
     w.wait();
     w.ctx.input.shortcuts.push(Shortcut::command('1'));

@@ -110,7 +110,7 @@ enum Outcome {
     Pulled(Option<Box<git::Status>>),
     Changed(Action),
     LocalStatus(&'static str, Box<git::Status>),
-    Files(Vec<File>),
+    Files(Vec<File>, git::CommitDetails),
     Diff(Patch),
 }
 struct Running {
@@ -190,6 +190,7 @@ pub struct State {
     pub repo: Repo,
     pub commit: Option<usize>,
     pub files: Vec<File>,
+    pub details: changes::Details,
     pub selected: Option<(Source, usize)>,
     history_path: Option<String>,
     pub patch: Patch,
@@ -228,6 +229,7 @@ impl Default for State {
             repo: Repo::default(),
             commit: None,
             files: Vec::new(),
+            details: Default::default(),
             selected: None,
             history_path: None,
             patch: Patch::default(),
@@ -256,6 +258,7 @@ impl State {
         let mut s = Self::default();
         s.repo.scope = settings.scope();
         s.editor.hide_numbers = !settings.line_numbers;
+        s.editor.hide_spaces = !settings.show_spaces;
         s.draft.clone_from(&settings.template);
         s.settings = settings;
         s
@@ -269,6 +272,9 @@ impl State {
         }
         if self.settings.line_numbers != settings.line_numbers {
             self.editor.hide_numbers = !settings.line_numbers;
+        }
+        if self.settings.show_spaces != settings.show_spaces {
+            self.editor.hide_spaces = !settings.show_spaces;
         }
         if self.settings.fetch_minutes != settings.fetch_minutes {
             self.next_fetch = None;
@@ -460,6 +466,7 @@ impl State {
         self.history_path = None;
         self.parked_bytes = 0;
         self.files = Vec::new();
+        self.details = Default::default();
         self.patch = Patch::default();
         self.matches = Vec::new();
         self.groups = Default::default();
@@ -586,6 +593,7 @@ impl State {
         self.commit = commit;
         self.selected = None;
         self.files = Vec::new();
+        self.details = Default::default();
         self.patch = Patch::default();
         if let Some(src) = self.history_source() {
             self.history_path = previous.and_then(|(old, path)| (old == src).then_some(path));
@@ -853,17 +861,21 @@ impl State {
                     self.focus_history(focus, old, last);
                 }
             }
-            Ok(Outcome::Files(files)) => {
+            Ok(Outcome::Files(files, info)) => {
+                self.details.info = info;
                 self.files = files;
                 if !self.files.is_empty()
                     && let Some(src) = self.history_source()
                 {
+                    let view = self.file_view(&src);
                     let index = self
                         .history_path
                         .take()
-                        .and_then(|p| self.files.iter().position(|f| f.path == p))
-                        .unwrap_or(0);
-                    self.choose(src, index);
+                        .and_then(|p| view.rows.iter().copied().find(|&i| self.files[i].path == p))
+                        .or_else(|| view.rows.first().copied());
+                    if let Some(i) = index {
+                        self.choose(src, i);
+                    }
                 }
             }
             Ok(Outcome::Diff(patch)) => self.patch = patch,
@@ -1064,6 +1076,7 @@ impl State {
                         Action::Stage { .. }
                             | Action::StageMany { .. }
                             | Action::Hunk(..)
+                            | Action::Reverse { .. }
                             | Action::Discard(_)
                             | Action::Conflict(_)
                             | Action::DiscardBatch(_)
@@ -1075,7 +1088,10 @@ impl State {
                     }
                 }),
                 Job::Files(Source::History { oid, parent }) => {
-                    git.files(&oid, parent.as_deref()).map(Outcome::Files)
+                    git.files(&oid, parent.as_deref()).and_then(|files| {
+                        git.commit_details(&oid)
+                            .map(|info| Outcome::Files(files, info))
+                    })
                 }
                 Job::Files(_) => unreachable!(),
                 Job::Diff(source, file) => git.patch(&source, &file).map(Outcome::Diff),
