@@ -461,18 +461,25 @@ fn real_workspace_interactions() {
     w.app.state.open_path(g.root.clone());
     w.wait();
     w.screenshot("workspace");
-    let file_menu = w.control_rect(Role::Label, "文件", 0);
-    assert!(file_menu.x0 < 24. && file_menu.y1 <= MENU_HEIGHT as f64);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let file_menu = w.control_rect(Role::Label, "文件", 0);
+        assert!(file_menu.x0 < 24. && file_menu.y1 <= MENU_HEIGHT as f64);
+    }
+    #[cfg(target_os = "macos")]
+    assert!(!w.ctx.accessibility().nodes.iter().any(|(_, node)| {
+        node.role() == Role::Label && node.value().or(node.label()) == Some("文件")
+    }));
     let tab = w.control_rect(Role::Label, "TapTap", 0);
     assert!(tab.y0 >= MENU_HEIGHT as f64 && tab.y1 <= (MENU_HEIGHT + TAB_HEIGHT) as f64);
     assert_eq!(w.app.state.patch.adds, 3);
     assert_eq!(w.app.state.patch.dels, 4);
     assert_eq!(w.app.state.repo.log.len(), 10);
-    w.click(600., 223.);
+    w.click_control(Role::Label, "优化背包物品的堆叠逻辑");
     assert_eq!(w.app.state.commit, Some(0));
     assert_eq!(w.app.state.files.len(), 1);
     w.screenshot("history");
-    w.click(480., 198.);
+    w.click_control(Role::Label, "未提交的更改");
     assert_eq!(w.app.state.commit, None);
     w.click_control(
         Role::Button,
@@ -481,7 +488,7 @@ fn real_workspace_interactions() {
     assert_eq!(g.status().unwrap().staged.len(), 2);
     assert_eq!(w.app.state.repo.status.staged.len(), 2);
     assert_eq!(w.app.state.selected.as_ref().unwrap().0, Source::Index);
-    w.click(40., 88.);
+    w.click_control(Role::Label, "提交");
     assert!(w.app.state.files_only);
     w.ctx.input.text.push_str("测试界面提交");
     w.frame();
@@ -501,7 +508,7 @@ fn real_workspace_interactions() {
     assert!(w.app.state.draft.is_empty());
     assert!(w.app.state.repo.status.staged.is_empty());
     assert_eq!(g.status().unwrap().work.len(), 2);
-    w.click(70., 202.);
+    w.click_control(Role::Label, "提交历史");
     assert!(!w.app.state.files_only);
     w.app.state.select(Some(1));
     w.frame();

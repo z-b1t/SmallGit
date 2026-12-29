@@ -120,7 +120,7 @@ fn workspace_hunks_keep_the_index_and_worktree_separate() {
     assert_eq!(edge, 1396.);
     assert_eq!(w.control_rect(Role::Button, "丢弃区块", 1).x1, edge);
     w.screenshot("workspace-hunks");
-    w.screen = Offscreen::with_fonts(1400., 620., 1., &fonts()).unwrap();
+    w.screen = Offscreen::with_fonts(1400., (588 + MENU_HEIGHT) as f32, 1., &fonts()).unwrap();
     w.wait();
     w.screenshot("workspace-hunks-scrollbar");
     let bar_edge = w.control_rect(Role::Button, "差异显示设置", 0).x1;

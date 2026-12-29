@@ -54,7 +54,14 @@ fn theme_defaults_to_light_and_applies_across_restarts() {
 fn preferences_on_home_and_in_repo_apply_cancel_and_restart() {
     let (tmp, g) = fixture();
     let mut w = window(&tmp.0, None);
+    #[cfg(not(target_os = "macos"))]
     w.click_control(Role::Label, "设置");
+    #[cfg(target_os = "macos")]
+    w.app
+        .menu
+        .pending
+        .borrow_mut()
+        .push_back(macos::Command::Settings);
     w.settle();
     w.screenshot("settings-git");
     w.click_control(Role::Link, "差异显示");

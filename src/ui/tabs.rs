@@ -465,12 +465,15 @@ impl Tabs {
     }
     pub fn panel(&mut self, ui: &mut Ui<'_>, current: &mut State, docked: bool) {
         if let Some(path) = self.library.show(ui, current, &self.other, docked) {
-            if let Some(i) = self.index_of(current, &path) {
-                self.next = Some(i);
-            } else {
-                current.open_path(path);
-            }
+            self.open_recent(current, path);
         }
+    }
+    pub fn open_recent(&mut self, current: &mut State, path: PathBuf) {
+        if let Some(i) = self.index_of(current, &path) {
+            self.next = Some(i);
+            return;
+        }
+        current.open_path(path);
     }
     pub fn skip_unavailable(&mut self, current: &mut State) {
         self.workspaces.changed = true;
@@ -700,8 +703,11 @@ impl Tabs {
                 if add.clicked() && !current.locked() {
                     chrome::browse(ui, current);
                 }
+                #[cfg(not(target_os = "macos"))]
                 self.library
                     .toggle_button(ui, I::ChevronDown, "快速打开仓库");
+                #[cfg(target_os = "macos")]
+                self.library.toggle_button(ui, I::Menu, "本地仓库");
             });
         if let Some((root, color)) = recolor {
             if let Err(error) = self.library.set_tab_color(root, color) {
@@ -742,6 +748,9 @@ fn tab_contents(ui: &mut Ui<'_>, repo: &Repo, active: bool, loading: bool, icon:
             .font_semibold()
             .text_color(color)
             .w_fill()
+            .when(cfg!(target_os = "macos"), |t| {
+                t.tooltip(repo.root.display())
+            })
             .truncate();
         let behind = repo.status.behind;
         if behind > 0 {

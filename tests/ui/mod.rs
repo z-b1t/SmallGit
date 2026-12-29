@@ -132,6 +132,9 @@ fn prepare(git: &Git) {
     .unwrap();
     fs::write(git.root.join("说明.txt"), "中文测试\n").unwrap();
 }
+const TAB_Y: f32 = MENU_HEIGHT as f32 + TAB_HEIGHT as f32 / 2.;
+const TOOLBAR_TOP: u32 = MENU_HEIGHT + TAB_HEIGHT;
+
 struct WindowTest {
     app: Desktop,
     ctx: Context,
@@ -230,7 +233,7 @@ impl WindowTest {
 
 impl WindowTest {
     fn press_add(&mut self) -> cpui::Id {
-        self.ctx.input.pointer = Some((360., 47.));
+        self.ctx.input.pointer = Some((360., TAB_Y));
         self.ctx.input.pressed = true;
         self.frame();
         self.ctx.input.released = true;

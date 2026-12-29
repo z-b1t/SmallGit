@@ -166,8 +166,20 @@ fn recover_index_lock_only_after_confirmation() {
         screen: Offscreen::new(1200., 800., 1.).unwrap(),
     };
     w.wait();
-    w.click_control(Role::Label, "仓库");
-    w.click_control(Role::MenuItem, "处理残留索引锁…");
+    #[cfg(not(target_os = "macos"))]
+    {
+        w.click_control(Role::Label, "仓库");
+        w.click_control(Role::MenuItem, "处理残留索引锁…");
+    }
+    #[cfg(target_os = "macos")]
+    {
+        w.app
+            .menu
+            .pending
+            .borrow_mut()
+            .push_back(macos::Command::Tool(chrome::Tool::RecoverIndexLock));
+        w.wait();
+    }
     w.settle();
     w.screenshot("recover-index");
     w.click_control(Role::Button, "取消");

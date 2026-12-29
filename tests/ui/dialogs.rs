@@ -153,7 +153,7 @@ fn worktree_from_local_branch_and_historical_commit() {
     w.click_control(Role::Button, "创建");
     assert_eq!(w.app.state.repo.root, tmp.0.join("TapTap-topic"));
     assert_eq!(w.app.state.repo.current().branch, "topic");
-    w.click(230., 45.);
+    w.click(230., TAB_Y);
     let commit = w.control_rect(Role::Label, "初始提交", 0);
     w.context(commit.x0 as f32 + 5., commit.y0 as f32 + 5.);
     w.click_control(Role::MenuItem, "从此提交创建工作树…");
@@ -348,7 +348,7 @@ fn pull_badge_updates_on_fetch_and_disappears_after_pull() {
             .snapshot()
             .pixels
             .chunks(1100)
-            .skip(63)
+            .skip(TOOLBAR_TOP as usize + 1)
             .take(50)
             .any(|row| row[92..158].iter().any(|c| c & 0xffffff == 0xd62839))
     };
@@ -375,7 +375,7 @@ fn pull_badge_updates_on_fetch_and_disappears_after_pull() {
     assert!(red(&w));
     let n = w.control_rect(Role::Label, "2", 0);
     assert!(
-        n.y0 > 62. && n.y0 < 93. && n.x0 > 94. && n.x0 < 159.,
+        n.y0 > TOOLBAR_TOP as f64 && n.y0 < TOOLBAR_TOP as f64 + 31. && n.x0 > 94. && n.x0 < 159.,
         "{n:?}"
     );
     w.screenshot("pull-badge");
@@ -556,6 +556,6 @@ fn external_tools_use_native_paths_for_the_active_repository() {
                 ["-a", "Terminal", expected.to_str().unwrap()]
             );
         }
-        w.click(230., 45.);
+        w.click(230., TAB_Y);
     }
 }

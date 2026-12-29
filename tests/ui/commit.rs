@@ -10,7 +10,7 @@ fn file_status_actions_and_amend() {
         screen: Offscreen::new(1400., 860., 1.).unwrap(),
     };
     w.wait();
-    w.click(80., 174.);
+    w.click_control(Role::Label, "文件状态");
     assert!(w.app.state.files_only);
     w.screenshot("file-status");
     w.click_control(Role::Button, "暂存区块");
@@ -29,15 +29,15 @@ fn file_status_actions_and_amend() {
     assert_eq!(w.app.state.draft, "优化背包物品的堆叠逻辑");
     w.click_control(Role::CheckBox, "修改最后一次提交");
     assert!(w.app.state.draft.is_empty());
-    w.click(325., 470.);
+    w.click_control(Role::Label, "Assets/Scripts/Game/PlayerInventory.cs");
     w.ctx.input.command = true;
-    w.click(325., 494.);
+    w.click_control(Role::Label, "README.md");
     w.ctx.input.command = false;
     assert_eq!(w.app.state.editor.marked.len(), 2);
     w.click_control(Role::Button, "暂存所选");
     assert_eq!(g.status().unwrap().staged.len(), 2);
     w.click_control(Role::Button, "取消所有暂存");
-    w.click(1240., 135.);
+    w.click(1240., (TOOLBAR_TOP + TOOLBAR_HEIGHT) as f32 + 15.);
     w.ctx.input.text.push_str("readme");
     w.wait();
     assert_eq!(w.app.state.selected_file().unwrap().path, "README.md");
@@ -72,7 +72,7 @@ fn inline_commit_then_push_to_local_upstream() {
         screen: Offscreen::new(1400., 860., 1.).unwrap(),
     };
     w.wait();
-    w.click(40., 88.);
+    w.click_control(Role::Label, "提交");
     w.ctx.input.text.push_str("从底部提交并推送");
     w.frame();
     w.click_control(Role::CheckBox, "立即推送变更到 origin/main");

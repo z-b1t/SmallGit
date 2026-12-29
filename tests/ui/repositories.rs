@@ -86,11 +86,11 @@ fn submodule_sidebar() {
         g.root.join(path).canonicalize().unwrap()
     );
     assert!(w.app.state.repo.submodules.is_empty());
-    w.click(230., 45.);
+    w.click(230., TAB_Y);
     w.click_control(Role::TreeItem, "config");
     w.click_control(Role::TreeItem, "config");
     assert_eq!(w.app.state.repo.name(), "config");
-    w.click(230., 45.);
+    w.click(230., TAB_Y);
     menu(&mut w);
     w.click_control(Role::MenuItem, "删除 config…");
     w.click_control(Role::Button, "确认删除");
@@ -117,7 +117,7 @@ fn tabs_and_context_actions() {
     w.wait();
     assert_eq!(w.app.state.repo.name(), "测试副本");
     assert!(w.app.state.draft.is_empty());
-    w.click(230., 45.);
+    w.click(230., TAB_Y);
     assert_eq!(w.app.state.repo.name(), "TapTap");
     assert_eq!(w.app.state.draft, "尚未提交的说明");
     w.settle();
@@ -142,16 +142,17 @@ fn tabs_and_context_actions() {
     w.screenshot("merge");
     assert_eq!(w.app.state.forms.merge, "refs/heads/feature/inventory");
     w.escape();
-    w.context(410., 250.);
+    let commit = w.control_rect(Role::Label, &w.app.state.repo.log[1].subject, 0);
+    w.context(410., commit.y0 as f32 + 5.);
     w.screenshot("commit-menu");
-    w.click(490., 290.);
+    w.click_control(Role::MenuItem, "从此提交创建分支…");
     assert_eq!(
         w.app.state.forms.branch_base.as_deref(),
         Some(w.app.state.repo.log[1].oid.as_str())
     );
     w.escape();
     w.app.state.forms.discard = None;
-    w.click(536., 88.);
+    w.click_control(Role::Label, "丢弃");
     w.settle();
     w.screenshot("discard");
     assert!(
@@ -166,7 +167,7 @@ fn tabs_and_context_actions() {
     );
     w.escape();
     assert_eq!(g.status().unwrap().work.len(), 3);
-    w.click(470., 88.);
+    w.click_control(Role::Label, "贮藏");
     w.settle();
     w.screenshot("stash");
     w.click_control(Role::CheckBox, "未跟踪的文件");
@@ -186,19 +187,19 @@ fn tabs_and_context_actions() {
     assert_eq!(g.status().unwrap().staged.len(), 1);
     assert_eq!(g.status().unwrap().work.len(), 3);
     assert!(w.app.state.repo.refs.iter().any(|r| r.group == 3));
-    w.click(1290., 88.);
+    w.click_control(Role::Label, "克隆");
     w.settle();
     w.screenshot("clone");
     w.escape();
-    w.click(440., 46.);
+    w.click(440., TAB_Y);
     assert_eq!(w.app.state.repo.name(), "测试副本");
-    w.click(533., 46.);
+    w.click(533., TAB_Y);
     assert_eq!(w.app.state.repo.name(), "TapTap");
-    w.click(330., 46.);
+    w.click(330., TAB_Y);
     w.escape();
     assert_eq!(w.app.state.draft, "尚未提交的说明");
     w.app.state.draft.clear();
-    w.click(330., 46.);
+    w.click(330., TAB_Y);
     assert!(!w.app.state.ready());
 }
 
@@ -216,7 +217,7 @@ fn clone_form_opens_the_new_checkout() {
         screen: Offscreen::new(1400., 860., 1.).unwrap(),
     };
     w.wait();
-    w.click(1290., 88.);
+    w.click_control(Role::Label, "克隆");
     w.settle();
     w.click(550., 355.);
     w.ctx.input.text.push_str(g.root.to_str().unwrap());
@@ -291,7 +292,7 @@ fn add_tab_does_not_lose_picker_result_on_refocus() {
         other.root.canonicalize().unwrap()
     );
     assert!(w.app.state.draft.is_empty());
-    w.click(231., 47.);
+    w.click(231., TAB_Y);
     assert_eq!(w.app.state.draft, "草稿");
 }
 

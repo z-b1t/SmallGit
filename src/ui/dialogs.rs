@@ -177,6 +177,42 @@ pub fn show(ui: &mut Ui<'_>, s: &mut State, tabs: &Tabs) {
             ui.close_dialog("about");
         }
     });
+    #[cfg(target_os = "macos")]
+    {
+        ui.dialog("help").title("SmallGit 使用帮助").children(|ui| {
+            ui.text("从“文件”菜单打开或克隆仓库，也可以把本地仓库文件夹拖入窗口。").w_fill();
+            ui.text("在“文件状态”里选择文件或差异区块并暂存，填写提交说明后提交。只有已暂存的内容会被提交。").w_fill();
+            ui.text("在“提交历史”里选择提交查看差异。右键点击分支、提交或文件可查看更多操作。").w_fill();
+            ui.text("使用“操作”菜单获取远程更新、拉取或推送提交。").w_fill();
+            if ui.button("完成").primary().clicked() {
+                ui.close_dialog("help");
+            }
+        });
+        ui.dialog("shortcuts").title("键盘快捷键").children(|ui| {
+            for (name, keys) in [
+                ("打开仓库", "⌘O"),
+                ("显示或隐藏本地仓库", "⌘P"),
+                ("文件状态、提交历史、搜索", "⌘1、⌘2、⌘3"),
+                ("查找", "⌘F"),
+                ("刷新", "⌘R 或 F5"),
+                ("保存冲突解决结果", "⌘S"),
+                ("设置", "⌘,"),
+                ("切换全屏幕", "⌃⌘F"),
+                ("关闭标签页", "⌘W"),
+                ("关闭窗口", "⇧⌘W"),
+                ("退出 SmallGit", "⌘Q"),
+            ] {
+                ui.row().w_fill().children(|ui| {
+                    ui.text(name);
+                    ui.spacer();
+                    ui.text(keys).muted();
+                });
+            }
+            if ui.button("完成").primary().clicked() {
+                ui.close_dialog("shortcuts");
+            }
+        });
+    }
     composer::dialogs(ui, s);
     branch::show(ui, s);
     worktree::show(ui, s, tabs);

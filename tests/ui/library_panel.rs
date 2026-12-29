@@ -50,7 +50,10 @@ fn quick_open_selects_existing_tab_and_reopens_closed_project() {
     w.app.state.open_path(clone.clone());
     w.wait();
     assert_eq!(w.app.tabs.library.recent().count(), 2);
+    #[cfg(not(target_os = "macos"))]
     w.click_control(Role::Button, "快速打开仓库");
+    #[cfg(target_os = "macos")]
+    w.click_control(Role::Button, "本地仓库");
     w.settle();
     w.screenshot("library");
     assert!(w.app.tabs.library.visible);
@@ -61,7 +64,7 @@ fn quick_open_selects_existing_tab_and_reopens_closed_project() {
     assert!(!w.app.tabs.library.visible);
     assert_eq!(w.app.state.draft, "原始草稿");
     assert_eq!(w.app.state.repo.name(), "TapTap");
-    w.click(533., 46.);
+    w.click(533., TAB_Y);
     assert_eq!(w.app.tabs.library.recent().count(), 2);
     w.ctx.input.shortcuts.push(Shortcut::command('p'));
     w.wait();
@@ -69,7 +72,7 @@ fn quick_open_selects_existing_tab_and_reopens_closed_project() {
     w.ctx.input.text.push_str("游戏");
     w.settle();
     w.screenshot("library-filtered");
-    w.click(1230., 177.);
+    w.click(1230., TOOLBAR_TOP as f32 + 115.);
     assert_eq!(w.app.state.repo.name(), "游戏项目");
     assert!(w.app.state.draft.is_empty());
     assert!(!w.app.tabs.library.visible);
@@ -131,7 +134,7 @@ fn removing_a_closed_project_keeps_the_repository() {
     w.frame();
     w.click_control(Role::Button, "本地仓库");
     w.settle();
-    w.context(1200., 142. + TAB_HEIGHT as f32);
+    w.context(1200., TOOLBAR_TOP as f32 + 110.);
     w.click_control(Role::MenuItem, "从列表移除");
     assert!(w.app.tabs.library.is_empty());
     assert!(library::Library::load(Some(storage)).is_empty());

@@ -83,8 +83,17 @@ pub fn browse(ui: &mut Ui<'_>, s: &mut State) {
     );
 }
 
+pub(super) fn find(s: &mut State) {
+    if s.search.open {
+        s.search.focus = true;
+        return;
+    }
+    s.show_history();
+    s.find.focus = true;
+}
+
 #[derive(Clone, Copy)]
-enum Tool {
+pub(super) enum Tool {
     Open,
     CloneRepo,
     Merge,
@@ -109,7 +118,7 @@ enum Tool {
     Close,
     Copy,
 }
-fn run(ui: &mut Ui<'_>, s: &mut State, tool: Tool) {
+pub(super) fn run(ui: &mut Ui<'_>, s: &mut State, tool: Tool) {
     if s.locked() {
         return;
     }
@@ -157,6 +166,19 @@ fn run(ui: &mut Ui<'_>, s: &mut State, tool: Tool) {
         Tool::Folder => external::open(ui, s, external::Open::Folder),
     }
 }
+impl Tool {
+    pub(super) fn available(self, s: &State) -> bool {
+        matches!(self, Self::Open | Self::CloneRepo | Self::About)
+            || (s.ready()
+                && (!s.suspended()
+                    || matches!(
+                        self,
+                        Self::Close | Self::Refresh | Self::Copy | Self::Folder
+                    )))
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
 fn menu(ui: &mut Ui<'_>, s: &mut State, title: &str, items: &[(&str, Tool)]) {
     let (_, response) = ui
         .row()
@@ -169,20 +191,14 @@ fn menu(ui: &mut Ui<'_>, s: &mut State, title: &str, items: &[(&str, Tool)]) {
         });
     ui.dropdown_menu(&response).children(|ui| {
         for &(name, tool) in items {
-            let available = matches!(tool, Tool::Open | Tool::CloneRepo | Tool::About)
-                || (s.ready()
-                    && (!s.suspended()
-                        || matches!(
-                            tool,
-                            Tool::Close | Tool::Refresh | Tool::Copy | Tool::Folder
-                        )));
-            if ui.menu_item(name).disabled(!available).clicked() {
+            if ui.menu_item(name).disabled(!tool.available(s)).clicked() {
                 run(ui, s, tool);
             }
         }
     });
 }
 
+#[cfg(not(target_os = "macos"))]
 pub fn menu_bar(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
     let palette = colors(ui);
     let bar = ui.row().h(MENU_HEIGHT).w_fill().gap(0).bg(palette.header);
@@ -195,6 +211,7 @@ pub fn menu_bar(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
     });
 }
 
+#[cfg(not(target_os = "macos"))]
 fn menus(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
     use Network::*;
     use Tool::*;

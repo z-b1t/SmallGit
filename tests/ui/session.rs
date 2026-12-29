@@ -54,7 +54,7 @@ fn worktree_tabs_follow_branch_occupancy_and_remove_only_after_confirmation() {
     assert_eq!(w.app.state.repo.current().branch, "feature/ui");
     assert!(w.app.state.draft.is_empty());
     w.app.state.draft = "工作树草稿".into();
-    w.click(230., 45.);
+    w.click(230., TAB_Y);
     assert_eq!(w.app.state.draft, "保留主目录的草稿");
     w.settle();
     w.screenshot("worktree-sidebar");
@@ -71,7 +71,7 @@ fn worktree_tabs_follow_branch_occupancy_and_remove_only_after_confirmation() {
     assert_eq!(w.app.state.draft, "工作树草稿");
     assert_eq!(w.app.tabs.other.len(), 1);
     assert_eq!(g.status().unwrap().head.branch, "main");
-    w.click(230., 45.);
+    w.click(230., TAB_Y);
     fs::write(g.root.join(".git/info/exclude"), "*.local\n").unwrap();
     fs::write(linked.join("private.local"), "keep").unwrap();
     let remove = |w: &mut WindowTest| {
@@ -126,7 +126,7 @@ fn workspaces_keep_separate_tabs_and_in_memory_drafts() {
     w.app.state.draft = "第一个仓库的草稿".into();
     w.click_control(Role::Label, "other");
     w.app.state.draft = "第二个仓库的草稿".into();
-    w.click(75., 47.);
+    w.click(75., TAB_Y);
     w.settle();
     w.click_control(Role::MenuItem, "新建工作区");
     assert!(!w.app.state.ready());
@@ -135,7 +135,7 @@ fn workspaces_keep_separate_tabs_and_in_memory_drafts() {
     w.wait();
     assert!(workspace(&w, "other"));
     assert!(w.app.state.draft.is_empty());
-    w.click(75., 47.);
+    w.click(75., TAB_Y);
     w.click_control(Role::MenuItem, "重命名当前工作区…");
     w.settle();
     w.ctx.input.keys.push(Key::SelectAll);
@@ -146,7 +146,7 @@ fn workspaces_keep_separate_tabs_and_in_memory_drafts() {
     w.settle();
     assert!(workspace(&w, "工具"));
     assert_eq!(w.app.tabs.drafts(&w.app.state), 2);
-    w.click(75., 47.);
+    w.click(75., TAB_Y);
     w.settle();
     w.screenshot("workspace-menu");
     w.click_control(Role::MenuItem, "TapTap    2 个仓库");
@@ -163,13 +163,13 @@ fn workspaces_keep_separate_tabs_and_in_memory_drafts() {
     let mut w = launch(&tmp.0, None);
     assert_eq!(w.app.state.repo.name(), "TapTap");
     assert_eq!(w.app.tabs.drafts(&w.app.state), 0);
-    w.click(75., 47.);
+    w.click(75., TAB_Y);
     w.click_control(Role::MenuItem, "工具    1 个仓库");
     assert_eq!(titles(&w), ["other"]);
     w.ctx.input.shortcuts.push(Shortcut::command('w'));
     w.wait();
     assert!(workspace(&w, "工具"));
-    w.click(75., 47.);
+    w.click(75., TAB_Y);
     w.click_control(Role::MenuItem, "删除当前工作区…");
     w.settle();
     w.click_control(Role::Button, "删除");
@@ -197,11 +197,11 @@ fn restarting_preserves_order_selection_and_explicit_closures() {
     for (name, to) in [("TapTap", 460.), ("项目 二", 255.)] {
         let left = w.control_rect(Role::Label, name, 0).x0;
         w.ctx.input.time = Some(now);
-        w.ctx.input.pointer = Some((230., 47.));
+        w.ctx.input.pointer = Some((230., TAB_Y));
         w.ctx.input.down = true;
         w.ctx.input.pressed = true;
         w.frame();
-        w.ctx.input.pointer = Some((to + 180., 47.));
+        w.ctx.input.pointer = Some((to + 180., TAB_Y));
         w.frame();
         assert!(w.control_rect(Role::Label, name, 0).x0 > left + 190.);
         let neighbor = w.control_rect(Role::Label, "第三个", 0).x0;
@@ -560,12 +560,12 @@ fn tab_colors_follow_the_right_clicked_repository_across_restarts() {
     saved_tabs(&tmp.0, &g, &["second"]);
     let second = tmp.0.join("second");
     let mut w = launch(&tmp.0, None);
-    w.context(435., 47.);
+    w.context(435., TAB_Y);
     w.click_control(Role::MenuItem, "紫色");
     assert_eq!(w.app.state.repo.name(), "TapTap");
     assert_eq!(w.app.tabs.library.tab_color(&g.root), None);
     let purple = w.app.tabs.library.tab_color(&second).unwrap();
-    w.context(230., 47.);
+    w.context(230., TAB_Y);
     w.click_control(Role::MenuItem, "绿色");
     let green = w.app.tabs.library.tab_color(&g.root).unwrap();
     assert_ne!(green, purple);
@@ -574,7 +574,7 @@ fn tab_colors_follow_the_right_clicked_repository_across_restarts() {
     let mut w = launch(&tmp.0, None);
     assert_eq!(w.app.tabs.library.tab_color(&g.root), Some(green));
     assert_eq!(w.app.tabs.library.tab_color(&second), Some(purple));
-    w.context(435., 47.);
+    w.context(435., TAB_Y);
     w.screenshot("tab-colors");
     w.click_control(Role::MenuItem, "恢复默认颜色");
     assert_eq!(w.app.tabs.library.tab_color(&second), None);
@@ -592,7 +592,7 @@ fn dragging_the_active_tab_left_keeps_the_visible_range() {
     let first = w.control_rect(Role::Label, "one", 0);
     let start = w.control_rect(Role::Label, "six", 0);
     let right = start.x0 as f32 + 5.;
-    w.ctx.input.pointer = Some((right, 47.));
+    w.ctx.input.pointer = Some((right, TAB_Y));
     w.ctx.input.pressed = true;
     w.ctx.input.down = true;
     w.frame();
@@ -620,7 +620,7 @@ fn dragging_the_active_tab_left_keeps_the_visible_range() {
     assert_eq!(titles(&w), ["six", "one", "two", "three", "four", "five"]);
     assert_eq!(w.app.state.repo.name(), "six");
 
-    w.ctx.input.pointer = Some((first.x0 as f32 + 5., 47.));
+    w.ctx.input.pointer = Some((first.x0 as f32 + 5., TAB_Y));
     w.ctx.input.pressed = true;
     w.ctx.input.down = true;
     w.frame();

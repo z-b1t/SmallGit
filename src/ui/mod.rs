@@ -9,6 +9,8 @@ mod history;
 #[cfg(windows)]
 mod instance;
 mod library;
+#[cfg(target_os = "macos")]
+mod macos;
 mod preferences;
 mod state;
 mod tabs;
@@ -31,6 +33,9 @@ static APP_ICON: LazyLock<Bitmap> = LazyLock::new(|| {
 });
 
 const WHITE: Color = Color::hex(0xffffff);
+#[cfg(target_os = "macos")]
+const MENU_HEIGHT: u32 = 0;
+#[cfg(not(target_os = "macos"))]
 const MENU_HEIGHT: u32 = 32;
 const TAB_HEIGHT: u32 = 30;
 const TOOLBAR_HEIGHT: u32 = 58;
@@ -43,6 +48,8 @@ const REFRESH_KEY: &str = if cfg!(target_os = "macos") {
 };
 
 struct Desktop {
+    #[cfg(target_os = "macos")]
+    menu: macos::Menu,
     preferences: preferences::Panel,
     fetch: fetch::AutoFetch,
     focused: bool,
@@ -70,6 +77,8 @@ impl Desktop {
         let mut state = State::new(settings);
         let tabs = Tabs::startup(library, &mut state, &mut path);
         Self {
+            #[cfg(target_os = "macos")]
+            menu: macos::Menu::default(),
             preferences,
             fetch: fetch::AutoFetch::default(),
             focused: false,
@@ -168,7 +177,7 @@ impl App for Desktop {
         if std::mem::take(&mut self.pending_exit) {
             ui.open_dialog("exit");
         }
-        let modal = [
+        const DIALOGS: &[&str] = &[
             "exit",
             "settings",
             "open-path",
@@ -199,18 +208,25 @@ impl App for Desktop {
             "close-tab",
             "rename-workspace",
             "delete-workspace",
-        ]
-        .iter()
-        .any(|k| ui.is_dialog_open(*k));
-        if !s.locked() && !modal && !s.picking_folder {
+            #[cfg(target_os = "macos")]
+            "delete-submodule",
+            #[cfg(target_os = "macos")]
+            "submodule-url",
+            #[cfg(target_os = "macos")]
+            "remote-edit",
+            #[cfg(target_os = "macos")]
+            "help",
+            #[cfg(target_os = "macos")]
+            "shortcuts",
+        ];
+        let modal = DIALOGS.iter().any(|k| ui.is_dialog_open(*k));
+        #[cfg(target_os = "macos")]
+        let handled = self.menu.dispatch(ui, s, &mut self.tabs, modal);
+        #[cfg(not(target_os = "macos"))]
+        let handled = false;
+        if !handled && !s.locked() && !modal && !s.picking_folder {
             if s.ready() && ui.shortcut_pressed(Shortcut::command('f')) {
-                match s.search.open {
-                    true => s.search.focus = true,
-                    false => {
-                        s.show_history();
-                        s.find.focus = true;
-                    }
-                }
+                chrome::find(s);
             }
             if s.find.open && !s.files_only && !s.search.open && ui.key_pressed(Key::Escape) {
                 s.find.close();
@@ -261,6 +277,7 @@ impl App for Desktop {
             "SmallGit".to_owned()
         };
         ui.set_title(&title);
+        #[cfg(not(target_os = "macos"))]
         chrome::menu_bar(ui, s, &mut self.tabs);
         // Only the tab strip stays interactive during a read-only tab switch.
         let switching = s.tab_target().is_some();
@@ -399,6 +416,13 @@ impl App for Desktop {
                 }
             }
         });
+        #[cfg(target_os = "macos")]
+        self.menu.sync(
+            ui,
+            s,
+            &self.tabs,
+            DIALOGS.iter().any(|k| ui.is_dialog_open(*k)),
+        );
     }
     fn close_requested(&mut self, _: cpui::Window) -> bool {
         if self.state.writing() {
