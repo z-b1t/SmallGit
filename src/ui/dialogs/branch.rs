@@ -7,7 +7,6 @@ pub(super) struct Form {
     target: String,
     specified: bool,
     checkout: bool,
-    confirm: bool,
 }
 
 impl Forms {
@@ -22,6 +21,12 @@ impl Forms {
         };
         ui.open_dialog("branch");
     }
+
+    pub fn confirm_branch_delete(&mut self, ui: &mut Ui<'_>, name: &str) {
+        self.open_branch(ui, None, None);
+        self.branch.page = 1;
+        self.branch.target = name.into();
+    }
 }
 
 pub(super) fn show(ui: &mut Ui<'_>, s: &mut State) {
@@ -31,7 +36,6 @@ pub(super) fn show(ui: &mut Ui<'_>, s: &mut State) {
         let form = &mut s.forms.branch;
         let repo = &s.repo;
         let head = repo.current();
-        let prev = form.page;
         tabs(
             ui,
             &mut form.page,
@@ -41,9 +45,6 @@ pub(super) fn show(ui: &mut Ui<'_>, s: &mut State) {
                 (I::ArrowRight, "切换分支"),
             ],
         );
-        if prev != form.page {
-            form.confirm = false;
-        }
         let action = ui
             .column()
             .w_fill()
@@ -53,7 +54,7 @@ pub(super) fn show(ui: &mut Ui<'_>, s: &mut State) {
             .gap(7)
             .children(|ui| {
                 branch_line(ui, head, "当前分支    ", "");
-                let mut blocked =
+                let blocked =
                     locked || head.oid.is_empty() || head.rebasing || head.merge.is_some();
                 if head.oid.is_empty() {
                     ui.text("请先完成首次提交。").text_color(palette.red);
@@ -126,7 +127,7 @@ pub(super) fn show(ui: &mut Ui<'_>, s: &mut State) {
                     } else {
                         &head.oid
                     };
-                    blocked |= duplicate || name.is_empty() || revision.is_empty();
+                    let blocked = blocked || duplicate || name.is_empty() || revision.is_empty();
                     return ui.row().w_fill().justify_end().gap(7).children(|ui| {
                         actions(ui, "branch", "创建分支", blocked).then(|| Action::CreateBranch {
                             branch: name.into(),
@@ -140,23 +141,21 @@ pub(super) fn show(ui: &mut Ui<'_>, s: &mut State) {
                     .available_branches()
                     .map(|r| (r.name.clone(), r.name.as_str()))
                     .collect();
-                if choices.is_empty() {
-                    ui.text("没有其他可用的本地分支。").muted();
-                } else if ui
-                    .combobox(&mut form.target, &choices)
-                    .placeholder("选择本地分支")
-                    .w_fill()
-                    .changed()
-                {
-                    form.confirm = false;
-                }
-                let target = repo.available_branches().find(|r| r.name == form.target);
+                let target = match choices.as_slice() {
+                    [] => {
+                        ui.text("没有其他可用的本地分支。").muted();
+                        None
+                    }
+                    choices => {
+                        ui.combobox(&mut form.target, choices)
+                            .placeholder("选择本地分支")
+                            .w_fill();
+                        repo.available_branches().find(|r| r.name == form.target)
+                    }
+                };
                 if delete {
                     ui.text("仅删除本地分支。Git 会阻止删除尚未合并的分支。")
                         .muted();
-                    ui.checkbox(&mut form.confirm, "确认删除所选分支")
-                        .disabled(target.is_none());
-                    blocked |= !form.confirm;
                 } else if !repo.status.clean() {
                     ui.text("切换时会保留可带到目标分支的更改，存在覆盖风险时停止。")
                         .muted();

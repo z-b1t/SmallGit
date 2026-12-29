@@ -116,6 +116,29 @@ fn remote_menu_uses_clicked_row_and_requires_pull_confirmation() {
 }
 
 #[test]
+fn local_menu_deletes_only_the_confirmed_branch() {
+    let (_tmp, g) = fixture();
+    g.read(&["commit", "--allow-empty", "-qm", "base"]).unwrap();
+    g.read(&["branch", "keep"]).unwrap();
+    g.read(&["branch", "topic"]).unwrap();
+    let mut w = open(&g, 1100., 700.);
+    w.click_control(Role::Label, "keep");
+    branch_menu(&mut w, "topic");
+    w.click_control(Role::MenuItem, "删除本地分支…");
+    w.click_control(Role::Button, "取消");
+    w.settle();
+    let key = "refs/heads/topic";
+    assert!(g.text(&["rev-parse", "--verify", key]).is_ok());
+    branch_menu(&mut w, "topic");
+    w.click_control(Role::MenuItem, "删除本地分支…");
+    w.click_nth(Role::Button, "删除分支", 1);
+    assert!(g.text(&["rev-parse", "--verify", key]).is_err());
+    assert!(!w.app.state.repo.refs.iter().any(|r| r.key == key));
+    assert_eq!(w.app.state.repo.target().unwrap().name, "keep");
+    assert_eq!(w.app.state.repo.current().branch, "main");
+}
+
+#[test]
 fn worktree_from_local_branch_and_historical_commit() {
     let (tmp, g) = fixture();
     g.read(&["commit", "--allow-empty", "-qm", "初始提交"])

@@ -938,9 +938,8 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
                             {
                                 s.forms.open_worktree(ui, &s.repo, Some(r), None);
                             }
-                            if k == 0
-                                && !head
-                                && occupied.is_none()
+                            let available = k == 0 && !head && occupied.is_none();
+                            if available
                                 && ui.menu_item("切换到此分支…").icon(I::GitBranch).clicked()
                             {
                                 s.forms.open_branch(ui, None, Some(&r.name));
@@ -952,6 +951,15 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
                                 s.forms.merge.clone_from(&r.key);
                                 s.forms.merge_mode = s.settings.merge;
                                 ui.open_dialog("merge");
+                            }
+                            if available
+                                && ui
+                                    .menu_item("删除本地分支…")
+                                    .icon(I::Trash)
+                                    .danger()
+                                    .clicked()
+                            {
+                                s.forms.confirm_branch_delete(ui, &r.name);
                             }
                             if k == 3 && ui.menu_item("恢复这条贮藏…").icon(I::Archive).clicked()
                             {
