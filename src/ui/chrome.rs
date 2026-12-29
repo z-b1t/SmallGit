@@ -493,6 +493,12 @@ pub fn welcome(ui: &mut Ui<'_>, s: &mut State, library: &mut library::Library) {
         });
     });
 }
+pub struct RefRow {
+    index: usize,
+    depth: usize,
+    end: usize,
+}
+
 fn submodule_tree(
     tree: &mut cpui::TreeUi<'_, '_, String>,
     mut modules: &[git::Submodule],
@@ -708,8 +714,39 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
         rule(ui);
         if s.groups.iter().map(Vec::len).sum::<usize>() != s.repo.refs.len() {
             s.groups = Default::default();
+            s.ref_rows = Default::default();
             for (i, reference) in s.repo.refs.iter().enumerate() {
                 s.groups[reference.group].push(i);
+            }
+        }
+        for (group, rows) in s.ref_rows.iter_mut().enumerate() {
+            if rows.is_empty() {
+                let mut previous = "";
+                'refs: for &index in &s.groups[group] {
+                    let r = &s.repo.refs[index];
+                    let mut depth = 0;
+                    if group != 3 {
+                        for (end, _) in r.name.match_indices('/') {
+                            let prefix = &r.name[..=end];
+                            if !previous.starts_with(prefix) {
+                                rows.push(RefRow { index, depth, end });
+                            }
+                            if s.folded_refs
+                                .contains(&r.key[..r.key.len() - r.name.len() + end + 1])
+                            {
+                                previous = &r.name;
+                                continue 'refs;
+                            }
+                            depth += 1;
+                        }
+                    }
+                    rows.push(RefRow {
+                        index,
+                        depth,
+                        end: r.name.len(),
+                    });
+                    previous = &r.name;
+                }
             }
         }
         let headers = [
@@ -734,8 +771,9 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
             if i == 5 {
                 return 1 + usize::from(!modules.is_empty() || s.repo.submodule_error.is_some());
             }
-            1 + s.groups[i].len()
+            1 + s.ref_rows[i].len()
         });
+        let mut toggle_folder = None;
         let mut next = None;
         let mut checkout = None;
         let mut module_click = None;
@@ -843,7 +881,39 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
                         });
                         return;
                     }
-                    let r = &s.repo.refs[s.groups[k][row - 1]];
+                    let item = &s.ref_rows[k][row - 1];
+                    let r = &s.repo.refs[item.index];
+                    let path = &r.name[..item.end];
+                    let name = match item.depth {
+                        0 => path,
+                        _ => path.rsplit('/').next().unwrap(),
+                    };
+                    let indent = 31 + item.depth as i32 * 16;
+                    if item.end < r.name.len() {
+                        let key = &r.key[..r.key.len() - r.name.len() + item.end + 1];
+                        let arrow = match s.folded_refs.contains(key) {
+                            true => I::ChevronRight,
+                            false => I::ChevronDown,
+                        };
+                        ui.key(key, |ui| {
+                            let (_, folder) = ui
+                                .row()
+                                .h(27)
+                                .pl(indent)
+                                .pr(8)
+                                .gap(6)
+                                .w_fill()
+                                .hover(|r| r.bg(palette.hover))
+                                .children_with_response(|ui| {
+                                    ui.icon(arrow).size(14).text_color(palette.muted);
+                                    ui.text(name).w_fill().truncate();
+                                });
+                            if folder.clicked() {
+                                toggle_folder = Some(key.to_owned());
+                            }
+                        });
+                        return;
+                    }
                     ui.key(&r.key, |ui| {
                         let head = r.is_current_branch(s.repo.current());
                         let occupied = (k == 0 && !head)
@@ -853,7 +923,7 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
                         let (_, entry) = ui
                             .row()
                             .h(27)
-                            .pl(31)
+                            .pl(indent)
                             .pr(8)
                             .gap(6)
                             .w_fill()
@@ -865,7 +935,8 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
                                 } else {
                                     ui.column().w(14).children(|_| {});
                                 }
-                                ui.text(&r.name)
+                                ui.text(name)
+                                    .aria_label(&r.name)
                                     .when(head, |t| t.font_bold())
                                     .w_fill()
                                     .truncate()
@@ -881,6 +952,9 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
                                         .tooltip(tree.path.display());
                                 }
                             });
+                        if item.depth > 0 {
+                            ui.tooltip(&entry, &r.name);
+                        }
                         ui.context_menu(&entry).children(|ui| {
                             if k == 2 {
                                 let selected = s.repo.remote_branch(r);
@@ -999,6 +1073,12 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
                     });
                 });
         });
+        if let Some(key) = toggle_folder {
+            if !s.folded_refs.remove(&key) {
+                s.folded_refs.insert(key);
+            }
+            s.ref_rows = Default::default();
+        }
         if let Some((path, open)) = module_click {
             if open {
                 changes::open_submodule(ui, s, s.repo.root.join(&path));
