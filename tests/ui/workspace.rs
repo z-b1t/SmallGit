@@ -79,6 +79,44 @@ fn search_all_commits_and_open_matching_files() {
 }
 
 #[test]
+fn history_branch_filter_changes_only_the_view() {
+    let (tmp, g) = fixture();
+    let commit = |msg: &str| g.read(&["commit", "--allow-empty", "-qm", msg]).unwrap();
+    commit("共同起点");
+    g.read(&["switch", "-c", "feature/ui"]).unwrap();
+    commit("界面改动");
+    g.read(&["switch", "main"]).unwrap();
+    commit("主线改动");
+    let mut w = history_window(&tmp, &g);
+    let open = |w: &mut WindowTest| {
+        w.click_control(Role::ComboBox, "查看分支");
+        w.settle();
+    };
+    assert_eq!(w.app.state.log().len(), 3);
+    open(&mut w);
+    w.screenshot("history-branches");
+    w.click_control(Role::ListBoxOption, "feature/ui");
+    assert_eq!(w.app.state.log().len(), 2);
+    assert_eq!(w.app.state.log()[0].subject, "界面改动");
+    assert_eq!(g.status().unwrap().head.branch, "main");
+    open(&mut w);
+    w.click_control(Role::ListBoxOption, "当前分支");
+    assert_eq!(w.app.state.log().len(), 2);
+    assert_eq!(w.app.state.log()[0].subject, "主线改动");
+    w.app.state.request(Job::Write(Action::Switch {
+        branch: "feature/ui".into(),
+        create: false,
+    }));
+    w.wait();
+    assert_eq!(w.app.state.log().len(), 2);
+    assert_eq!(w.app.state.log()[0].subject, "界面改动");
+    open(&mut w);
+    w.click_control(Role::ListBoxOption, "所有分支");
+    assert_eq!(w.app.state.log().len(), 3);
+    assert_eq!(g.status().unwrap().head.branch, "feature/ui");
+}
+
+#[test]
 fn history_appends_one_page_each_time_the_list_reaches_the_end() {
     let (tmp, g) = fixture();
     let total = git::PAGE * 2 + 5;

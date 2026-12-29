@@ -725,6 +725,7 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
         let mut checkout = None;
         let mut module_click = None;
         let mut job = None;
+        let target = s.repo.target().map(|r| &r.key);
         ui.column().fill().pt(6).children(|ui| {
             ui.list(lengths.iter().sum())
                 .estimated_row_height(27)
@@ -833,8 +834,7 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
                         let occupied = (k == 0 && !head)
                             .then(|| s.repo.branch_worktree(&r.name))
                             .flatten();
-                        let active =
-                            !s.search.open && s.repo.scope.reference.as_ref() == Some(&r.key);
+                        let active = !s.search.open && target == Some(&r.key);
                         let (_, entry) = ui
                             .row()
                             .h(27)

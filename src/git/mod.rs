@@ -247,6 +247,17 @@ pub struct Scope {
     pub remote: bool,
     pub count: usize,
 }
+impl Scope {
+    pub const CURRENT: &str = "HEAD";
+
+    fn target<'a>(&self, refs: &'a [Reference], head: &Head) -> Option<&'a Reference> {
+        let key = self.reference.as_deref()?;
+        refs.iter().find(|r| match key {
+            Self::CURRENT => r.is_current_branch(head),
+            _ => r.key == key,
+        })
+    }
+}
 impl Default for Scope {
     fn default() -> Self {
         Self {
@@ -379,10 +390,7 @@ impl Repo {
             .into_owned()
     }
     pub fn target(&self) -> Option<&Reference> {
-        self.scope
-            .reference
-            .as_ref()
-            .and_then(|key| self.refs.iter().find(|r| r.key == *key))
+        self.scope.target(&self.refs, self.current())
     }
     pub fn current(&self) -> &Head {
         &self.status.head
@@ -573,11 +581,7 @@ impl Git {
             ))
         })?;
         let mut scope = select(&repo.root);
-        if scope
-            .reference
-            .as_ref()
-            .is_some_and(|k| !refs.iter().any(|r| r.key == *k))
-        {
+        if scope.target(&refs, &status.head).is_none() {
             scope.reference = None;
         }
         let (submodules, submodule_error) = match modules {
@@ -718,10 +722,7 @@ impl Git {
         cursor: Option<Cursor>,
     ) -> Result<Option<HistoryPage>> {
         let head = &status.head;
-        let target = scope
-            .reference
-            .as_ref()
-            .and_then(|key| refs.iter().find(|r| r.key == *key));
+        let target = scope.target(refs, head);
         let loaded = cursor.as_ref().map_or(0, |c| c.loaded);
         let limit = scope.count.saturating_sub(loaded);
         // Include the last displayed commit as a cheap check on topo order.

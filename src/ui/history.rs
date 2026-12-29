@@ -702,35 +702,41 @@ pub(super) fn show(ui: &mut Ui<'_>, s: &mut State, columns: &mut Columns) {
                 return;
             }
             ui.icon(I::GitBranch).size(16).text_color(palette.blue);
-            if let Some(r) = s.repo.target() {
-                let (close, chip) = ui
-                    .row()
-                    .w(if compact { 95 } else { 136 })
-                    .pl(8)
-                    .gap(4)
-                    .bg(palette.background)
-                    .border(1, palette.line)
-                    .rounded(3)
-                    .hover(|style| style.bg(palette.hover))
-                    .children_with_response(|ui| {
-                        ui.text(&r.name)
-                            .text_size(12)
-                            .when(r.is_current_branch(s.repo.current()), |t| t.font_bold())
-                            .w_fill()
-                            .truncate();
-                        ui.button("清除历史筛选")
-                            .icon(I::Close)
-                            .icon_only()
-                            .tooltip("显示所有分支")
-                            .small()
-                            .ghost()
-                            .clicked()
-                    });
-                if close || chip.clicked() {
-                    s.scope_ref(None);
-                }
-            } else {
-                ui.text("所有分支").font_medium();
+            let mut choices = Vec::with_capacity(s.groups[0].len() + 3);
+            choices.extend([(None, "所有分支"), (Some(Scope::CURRENT), "当前分支")]);
+            let mut has_current = false;
+            for &i in &s.groups[0] {
+                let r = &s.repo.refs[i];
+                has_current |= r.is_current_branch(s.repo.current());
+                choices.push((Some(r.key.as_str()), r.name.as_str()));
+            }
+            let target = s.repo.target();
+            if let Some(r) = target.filter(|r| r.group != 0) {
+                choices.push((Some(r.key.as_str()), r.name.as_str()));
+            }
+            let mut selected = s.repo.scope.reference.as_deref();
+            ui.select(&mut selected, &choices)
+                .aria_label("查看分支")
+                .small()
+                .w(180)
+                .when(!has_current, |b| {
+                    b.disabled_options(&[Some(Scope::CURRENT)])
+                })
+                .when_some(target, |b, r| b.tooltip(&r.name));
+            if target.is_some()
+                && ui
+                    .button("清除历史筛选")
+                    .icon(I::Close)
+                    .icon_only()
+                    .tooltip("显示所有分支")
+                    .small()
+                    .ghost()
+                    .clicked()
+            {
+                selected = None;
+            }
+            if selected != s.repo.scope.reference.as_deref() {
+                s.scope_ref(selected.map(str::to_owned));
             }
             divider(ui);
             let mut remote = s.repo.scope.remote;

@@ -1133,7 +1133,7 @@ impl State {
                     self.refresh();
                     return;
                 }
-                let scope = if matches!(
+                let reset_scope = matches!(
                     action,
                     Action::Switch { .. }
                         | Action::Checkout(_)
@@ -1141,12 +1141,12 @@ impl State {
                         | Action::CreateBranch { checkout: true, .. }
                         | Action::Merge { .. }
                         | Action::AbortMerge
-                ) {
-                    self.settings.scope()
-                } else {
-                    self.repo.scope.clone()
-                };
-                self.scope(scope, Focus::Work);
+                ) && self.repo.scope.reference.as_deref() != Some(Scope::CURRENT);
+                if reset_scope {
+                    self.scope(self.settings.scope(), Focus::Work);
+                    return;
+                }
+                self.scope(self.repo.scope.clone(), Focus::Work);
             }
             Err(err) => {
                 self.leave = None;
