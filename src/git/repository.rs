@@ -6,6 +6,8 @@ pub struct Submodule {
     pub(super) name: String,
     pub path: String,
     pub url: String,
+    pub pending: usize,
+    pub behind: usize,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -62,6 +64,25 @@ impl RepositoryConfig {
 
 impl Git {
     pub(super) fn submodules(&self) -> Result<Vec<Submodule>> {
+        let mut modules = self.submodule_config()?;
+        for module in &mut modules {
+            let root = self.root.join(&module.path);
+            if !root.join(".git").exists() {
+                continue;
+            }
+            let child = Git {
+                root,
+                ..self.clone()
+            };
+            if let Ok(status) = child.summary() {
+                module.pending = status.changes + status.untracked;
+                module.behind = status.behind;
+            }
+        }
+        Ok(modules)
+    }
+
+    fn submodule_config(&self) -> Result<Vec<Submodule>> {
         let file = self.root.join(".gitmodules");
         if !file.is_file() || file.is_symlink() {
             return Ok(Vec::new());
@@ -110,7 +131,11 @@ impl Git {
     }
 
     pub(super) fn check_submodule(&self, target: &Submodule) -> Result<()> {
-        if !self.submodules()?.contains(target) {
+        if !self
+            .submodule_config()?
+            .iter()
+            .any(|m| m.name == target.name && m.path == target.path && m.url == target.url)
+        {
             return Err("子模块配置已变化，请刷新后重试。".into());
         }
         let entry = self.text(&["ls-files", "--stage", "-z", "--", &target.path])?;

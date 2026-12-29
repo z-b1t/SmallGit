@@ -224,23 +224,8 @@ impl Git {
         if matches!(src, Source::Work)
             && let Ok(meta) = self.root.join(&file.path).symlink_metadata()
         {
-            if meta.is_dir() {
-                if !file.submodule || !self.root.join(&file.path).join(".git").exists() {
-                    return Ok(Patch::note("嵌套仓库或目录，请在仓库内处理。"));
-                }
-                let changes = self.text(&["-C", &file.path, "status", "--short"])?;
-                if untracked {
-                    return Ok(Patch::note(&changes));
-                }
-                let diff = self.text(&[
-                    "diff",
-                    "--no-ext-diff",
-                    "--submodule=short",
-                    "--ignore-submodules=none",
-                    "--",
-                    &file.path,
-                ])?;
-                return Ok(Patch::note(&format!("{diff}\n{changes}")));
+            if meta.is_dir() && (untracked || !file.submodule) {
+                return Ok(Patch::note("嵌套仓库或目录，请在仓库内处理。"));
             }
             if meta.len() > super::blob::PREVIEW_BYTES {
                 return Ok(Patch::note("工作区文件超过 8 MiB，已跳过预览。"));
@@ -263,7 +248,7 @@ impl Git {
             "--dst-prefix=b/",
         ];
         if file.submodule {
-            args.extend(["--submodule=short", "--ignore-submodules=none"]);
+            args.extend(["--submodule=short", "--ignore-submodules=dirty"]);
         }
         if self.settings.ignore_space {
             args.push("--ignore-all-space");

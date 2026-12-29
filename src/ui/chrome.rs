@@ -516,7 +516,22 @@ fn submodule_tree(
             modules = &modules[count..];
             continue;
         }
-        let entry = tree.item(module.path.clone(), name).show();
+        let label = match (module.pending, module.behind) {
+            (0, 0) => name.to_owned(),
+            (pending, 0) => format!("●{pending}  {name}"),
+            (0, behind) => format!("↓{behind}  {name}"),
+            (pending, behind) => format!("●{pending}  ↓{behind}  {name}"),
+        };
+        let entry = tree.item(module.path.clone(), label).show();
+        if module.pending > 0 || module.behind > 0 {
+            tree.ui().tooltip(
+                &entry,
+                format_args!(
+                    "{} · 待提交 {} 个文件 · 可拉取 {} 个提交",
+                    module.path, module.pending, module.behind
+                ),
+            );
+        }
         if entry.secondary_clicked() || entry.submitted() {
             *clicked = Some((module.path.clone(), entry.submitted()));
         }

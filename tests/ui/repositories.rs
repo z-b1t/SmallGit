@@ -46,6 +46,64 @@ fn submodule_sidebar() {
             (2, "scripts")
         ]
     );
+    let child = Git::new(g.root.join(path));
+    fs::write(child.root.join("data"), "staged").unwrap();
+    child.read(&["add", "data"]).unwrap();
+    fs::write(child.root.join("data"), "edited").unwrap();
+    fs::write(child.root.join("new"), "untracked").unwrap();
+    w.app.state.refresh();
+    w.wait();
+    assert!(w.app.state.repo.status.clean());
+    w.control_rect(Role::TreeItem, "●2  config", 0);
+
+    source
+        .read(&["commit", "--allow-empty", "-qm", "upstream"])
+        .unwrap();
+    child.read(&["fetch", "origin"]).unwrap();
+    w.app.state.refresh();
+    w.wait();
+    w.control_rect(Role::TreeItem, "●2  ↓1  config", 0);
+    w.screenshot("submodule-status");
+
+    child.read(&["merge", "--ff-only", "origin/main"]).unwrap();
+    w.app.state.refresh();
+    w.wait();
+    w.control_rect(Role::TreeItem, "●2  config", 0);
+    let work = &w.app.state.repo.status.work;
+    assert_eq!(work.len(), 1);
+    assert_eq!(work[0].path, path);
+    let diff = g.patch(&Source::Work, &work[0]).unwrap();
+    assert_eq!((diff.adds, diff.dels), (1, 1));
+    assert!(!diff.lines.iter().any(|line| line.text.contains("-dirty")));
+    g.read(&["add", path]).unwrap();
+    let status = g.status().unwrap();
+    assert!(status.work.is_empty());
+    assert_eq!(status.staged.len(), 1);
+    g.read(&["commit", "-qm", "follow upstream"]).unwrap();
+    child.read(&["add", "."]).unwrap();
+    child
+        .read(&[
+            "-c",
+            "user.name=Tester",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "local changes",
+        ])
+        .unwrap();
+    w.app.state.refresh();
+    w.wait();
+    w.control_rect(Role::TreeItem, "config", 0);
+    assert_eq!(w.app.state.repo.status.work.len(), 1);
+    assert_eq!(w.app.state.repo.status.work[0].path, path);
+    w.screenshot("submodule-version");
+    g.read(&["add", path]).unwrap();
+    g.read(&["commit", "-qm", "update submodule"]).unwrap();
+    w.app.state.refresh();
+    w.wait();
     w.click_control(Role::Label, "子模块");
     assert!(
         !w.ctx

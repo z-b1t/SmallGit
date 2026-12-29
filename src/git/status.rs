@@ -292,7 +292,11 @@ impl Git {
         };
         let mut args = vec!["status", "--porcelain=v2", "--branch", "--renames", "-z"];
         match options.is_empty() {
-            true => args.extend(["--ahead-behind", "--untracked-files=all"]),
+            true => args.extend([
+                "--ahead-behind",
+                "--untracked-files=all",
+                "--ignore-submodules=dirty",
+            ]),
             false => {
                 args.push("--no-ahead-behind");
                 args.extend_from_slice(options);
