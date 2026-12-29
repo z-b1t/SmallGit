@@ -2,6 +2,7 @@ use super::*;
 use cpui::{Font, Rect, Sizing, TextDirection};
 use std::sync::Arc;
 
+pub(super) mod conflict;
 mod split;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -514,6 +515,11 @@ fn section(ui: &mut Ui<'_>, s: &mut State, source: Source) {
                 }
             });
     });
+    if let Some(i) = stage
+        && s.list(&source)[i].code == 'U'
+    {
+        conflict = Some((s.list(&source)[i].path.clone(), git::ConflictOp::Resolve));
+    }
     if let Some(file) = reverse {
         s.forms.reverse = Some(Action::Reverse {
             source,
@@ -530,22 +536,30 @@ fn section(ui: &mut Ui<'_>, s: &mut State, source: Source) {
     if let Some(tool) = external {
         external::open(ui, s, tool);
     } else if let Some((path, op)) = conflict {
+        if op == git::ConflictOp::Resolve
+            && let Some(editor) = &s.conflict
+            && editor.preview.path() == path
+        {
+            if !editor.ready() {
+                ui.toast("请先在预览中完成所有冲突块的处理。");
+                return;
+            }
+            if s.conflict_dirty() {
+                s.save_conflict(true);
+                return;
+            }
+        }
         s.request(Job::InspectConflict(s.repo.status.clone(), path, op));
     } else if let Some(i) = discard {
         s.request(Job::Inspect(s.list(&source)[i].clone()));
     } else if let Some(i) = stage {
         let f = s.list(&source)[i].clone();
-        if f.code == 'U' {
-            s.request(Job::InspectConflict(
-                s.repo.status.clone(),
-                f.path,
-                git::ConflictOp::Resolve,
-            ));
-        } else {
+        if !s.conflict_dirty() {
+            s.conflict = None;
             s.selected = Some((source, i));
             s.patch = Patch::note("正在更新暂存区…");
-            s.request(Job::Write(Action::Stage { file: Some(f), add }));
         }
+        s.request(Job::Write(Action::Stage { file: Some(f), add }));
     } else if let Some(i) = clicked {
         if editable
             && let Some(prior) = chosen
@@ -874,7 +888,7 @@ fn diff(ui: &mut Ui<'_>, s: &mut State) {
     let mut mode = s.editor.diff_mode;
     let mut hide_numbers = s.editor.hide_numbers;
     let mut show_spaces = !s.editor.hide_spaces;
-    let Some(f) = s.selected_file() else {
+    let Some(f) = s.selected_file().cloned() else {
         center(
             ui,
             if s.busy() && s.tab_target().is_none() {
@@ -889,6 +903,7 @@ fn diff(ui: &mut Ui<'_>, s: &mut State) {
         );
         return;
     };
+    let merging = editable && f.code == 'U' && !f.submodule;
     let patch = &s.patch;
     if s.settings.ignore_space {
         ui.row()
@@ -897,11 +912,14 @@ fn diff(ui: &mut Ui<'_>, s: &mut State) {
             .px(8)
             .bg(palette.hover)
             .children(|ui| {
-                ui.text("已忽略空白变化，整文件操作仍包含全部改动。关闭此设置后可操作区块。")
-                    .text_size(12)
-                    .text_color(palette.blue)
-                    .w_fill()
-                    .truncate();
+                ui.text(match merging {
+                    true => "已忽略空白变化，保留操作仍使用原文。",
+                    false => "已忽略空白变化，整文件操作仍包含全部改动。关闭此设置后可操作区块。",
+                })
+                .text_size(12)
+                .text_color(palette.blue)
+                .w_fill()
+                .truncate();
             });
     }
     let bar = match patch.lines.is_empty() {
@@ -923,7 +941,16 @@ fn diff(ui: &mut Ui<'_>, s: &mut State) {
                 .text_color(palette.code)
                 .text_size(11)
                 .selectable();
-            if mode == DiffMode::Split && patch.note.is_empty() && ui.available_width() >= 440. {
+            if let Some(editor) = &mut s.conflict
+                && !editor.preview.blocks.is_empty()
+            {
+                editor.navigation(ui);
+            }
+            if !merging
+                && mode == DiffMode::Split
+                && patch.note.is_empty()
+                && ui.available_width() >= 440.
+            {
                 ui.text(format_args!("+{}", patch.adds))
                     .text_size(11)
                     .text_color(palette.teal);
@@ -955,7 +982,7 @@ fn diff(ui: &mut Ui<'_>, s: &mut State) {
                 {
                     let mut data = String::new();
                     for l in &patch.lines {
-                        if l.kind != '@' {
+                        if !matches!(l.kind, '@' | '!' | '~') {
                             data.push(l.kind);
                         }
                         data.push_str(&l.text);
@@ -983,6 +1010,20 @@ fn diff(ui: &mut Ui<'_>, s: &mut State) {
             });
         });
     ui.row().w_fill().h(1).bg(palette.divider).children(|_| {});
+    if mode != s.editor.diff_mode
+        && let Some(editor) = &mut s.conflict
+    {
+        editor.jump = !editor.preview.blocks.is_empty();
+    }
+    s.editor.diff_mode = mode;
+    s.editor.hide_numbers = hide_numbers;
+    s.editor.hide_spaces = !show_spaces;
+    if merging && s.repo.current().rebasing {
+        ui.text("变基中 · 当前为变基目标及已重放内容，传入为正在重放的提交")
+            .text_size(11)
+            .w_fill()
+            .muted();
+    }
     if f.submodule && f.code != 'D' {
         let open = ui.row().w_fill().h(34).px(8).gap(8).children(|ui| {
             let clicked = ui.button("打开子仓库").small().clicked();
@@ -1010,15 +1051,17 @@ fn diff(ui: &mut Ui<'_>, s: &mut State) {
                 &s.commit,
                 s.selected.as_ref().map(|v| matches!(v.0, Source::Index)),
             ),
-            f,
+            &f,
             patch,
             &s.editor,
             s.selected.as_ref().map(|(source, _)| source),
+            s.conflict.as_deref_mut(),
         ),
     };
-    s.editor.diff_mode = mode;
-    s.editor.hide_numbers = hide_numbers;
-    s.editor.hide_spaces = !show_spaces;
+    if merging {
+        conflict::footer(ui, s);
+        return;
+    }
     match operation {
         Some(Action::Hunk(git::HunkOp::Discard, hunk)) => {
             s.editor.discard = Some(hunk);
@@ -1043,9 +1086,17 @@ pub(super) fn code_line(
 ) {
     let palette = colors(ui);
     let bg = match kind {
-        '+' => palette.addition,
+        '+' | '<' => palette.addition,
         '-' => palette.deletion,
+        '>' => palette.hover,
+        '|' | '~' => palette.panel,
         _ => palette.background,
+    };
+    let foreground = match kind {
+        '<' => palette.shade(0x006845, 0x87e8b0),
+        '>' => palette.blue,
+        '|' | '~' => palette.muted,
+        _ => palette.code,
     };
     ui.row()
         .w_fill()
@@ -1054,7 +1105,7 @@ pub(super) fn code_line(
         .font(CODE_FONT)
         .text_size(CODE_SIZE)
         .line_height(LINE_HEIGHT)
-        .text_color(palette.code)
+        .text_color(foreground)
         .children(|ui| {
             if let Some(numbers) = numbers {
                 for number in numbers {
@@ -1072,6 +1123,10 @@ pub(super) fn code_line(
             let cell = ui.font_system().metrics(font).cell;
             let start = 3. * cell + skip;
             ui.stack().fill().bg(bg).children(|ui| {
+                if kind == '~' {
+                    ui.text(text).ml(cell).truncate();
+                    return;
+                }
                 ui.text(kind).ml(cell);
                 ui.text(text).ml(start).truncate().selectable();
                 if !show_spaces {
@@ -1116,12 +1171,13 @@ pub(super) fn patch_view(
     patch: &Patch,
     editor: &composer::Editor,
     source: Option<&Source>,
+    mut conflict: Option<&mut conflict::Editor>,
 ) -> Option<Action> {
     let mut operation = None;
     let bar = ui.local("diff-bar", f32::default);
     let next_bar = ui.key((key, editor.diff_mode), |ui| {
         if editor.diff_mode == DiffMode::Split {
-            operation = split::show(ui, f, patch, editor, source);
+            operation = split::show(ui, f, patch, editor, source, conflict);
             return SCROLLBAR;
         }
         let view_width = ui.available_width().max(260.) - bar;
@@ -1142,6 +1198,16 @@ pub(super) fn patch_view(
                         .fill()
                         .show(|ui, i| {
                             let line = &patch.lines[i];
+                            if line.kind == '!' {
+                                ui.column()
+                                    .offset(offset, 0)
+                                    .w(view_width)
+                                    .gap(0)
+                                    .children(|ui| {
+                                        conflict.as_deref_mut().unwrap().header(ui, patch, i);
+                                    });
+                                return;
+                            }
                             if line.kind == '@' {
                                 let action =
                                     ui.column().offset(offset, 0).w(view_width).gap(0).children(
@@ -1158,6 +1224,10 @@ pub(super) fn patch_view(
                         })
                 })
             });
+        if let Some(row) = conflict.and_then(|e| e.jump_row(patch)) {
+            ui.set_top_row(&list, row.saturating_sub(1), 0.);
+            ui.set_scroll_offset_x(&scroll, 0.);
+        }
         // Keep the action buttons in the viewport when scrolling long code lines.
         let x = ui.scroll_metrics_x(&scroll).unwrap_or_default();
         if x.offset != offset {

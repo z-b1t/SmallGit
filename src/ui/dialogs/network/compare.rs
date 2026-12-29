@@ -195,6 +195,7 @@ impl Comparison {
                                 &self.patch,
                                 editor,
                                 None,
+                                None,
                             );
                         } else {
                             center(ui, &self.patch.note);

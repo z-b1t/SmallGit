@@ -184,7 +184,7 @@ impl Form {
                             editor.diff_mode.toggle(ui);
                         });
                     if self.patch.note.is_empty() {
-                        changes::patch_view(ui, &f.path, f, &self.patch, editor, None);
+                        changes::patch_view(ui, &f.path, f, &self.patch, editor, None, None);
                     } else {
                         center(ui, &self.patch.note);
                     }

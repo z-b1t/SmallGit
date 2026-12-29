@@ -18,12 +18,12 @@ fn blocks(patch: &Patch) -> Vec<Block> {
         let start = i;
         let kind = lines[i].kind;
         let rows = match kind {
-            '-' | '+' => {
-                while i < lines.len() && matches!(lines[i].kind, '-' | '\\') {
+            '-' | '+' | '<' | '>' => {
+                while i < lines.len() && matches!(lines[i].kind, '-' | '<' | '\\') {
                     i += 1;
                 }
                 let mid = i;
-                while i < lines.len() && matches!(lines[i].kind, '+' | '\\') {
+                while i < lines.len() && matches!(lines[i].kind, '+' | '>' | '\\') {
                     i += 1;
                 }
                 [start..mid, mid..i]
@@ -39,6 +39,7 @@ fn blocks(patch: &Patch) -> Vec<Block> {
         let bottom = top
             + match kind {
                 '@' => 26.,
+                '!' => conflict::HEADER_HEIGHT,
                 _ => rows[0].len().max(rows[1].len()) as f32 * LINE_HEIGHT,
             };
         blocks.push(Block {
@@ -128,6 +129,9 @@ impl Pane<'_> {
                 break;
             }
             let rows = &block.rows[side];
+            if block.kind == '!' {
+                continue;
+            }
             if block.kind == '@' {
                 let op = ui.key(rows.start, |ui| {
                     ui.row()
@@ -175,6 +179,7 @@ pub(super) fn show(
     patch: &Patch,
     editor: &composer::Editor,
     source: Option<&Source>,
+    mut conflict: Option<&mut conflict::Editor>,
 ) -> Option<Action> {
     let palette = colors(ui);
     let font = Font::new(CODE_FONT, ui.theme().text_size(CODE_SIZE));
@@ -188,6 +193,7 @@ pub(super) fn show(
     let code_width = pane - gutter;
     let full_width = ((patch.max_width + 5) as f32 * cell).max(code_width);
     let previous = ui.local("split-scroll", || None::<cpui::Response>);
+    let mut jump = None;
     let (action, area) = ui
         .scroll()
         .both_axes()
@@ -225,7 +231,8 @@ pub(super) fn show(
             ui.stack()
                 .size(width + full_width - code_width, height)
                 .children(|ui| {
-                    ui.row()
+                    let action = ui
+                        .row()
                         .size(width, y.viewport)
                         .offset(x, snap(y.offset))
                         .gap(0)
@@ -237,7 +244,31 @@ pub(super) fn show(
                                 .bg(palette.divider)
                                 .children(|_| {});
                             column(ui, 1)
-                        })
+                        });
+                    if let Some(editor) = conflict.as_deref_mut() {
+                        if let Some(row) = editor.jump_row(patch) {
+                            let i = blocks.partition_point(|b| b.rows[0].start < row);
+                            jump = Some((blocks[i].top - LINE_HEIGHT).max(0.));
+                        }
+                        let start = blocks.partition_point(|b| b.bottom < y.offset);
+                        for b in &blocks[start..] {
+                            if b.top >= y.offset + y.viewport {
+                                break;
+                            }
+                            if b.kind != '!' {
+                                continue;
+                            }
+                            let row = b.rows[0].start;
+                            ui.key(("conflict", row), |ui| {
+                                ui.column()
+                                    .size(width, conflict::HEADER_HEIGHT)
+                                    .offset(x, b.top)
+                                    .gap(0)
+                                    .children(|ui| editor.header(ui, patch, row));
+                            });
+                        }
+                    }
+                    action
                 })
         });
     if previous.is_none() {
@@ -245,5 +276,9 @@ pub(super) fn show(
         ui.request_repaint();
     }
     ui.scroll_viewport(&area);
+    if let Some(top) = jump {
+        ui.set_scroll_offset(&area, top);
+        ui.set_scroll_offset_x(&area, 0.);
+    }
     action
 }

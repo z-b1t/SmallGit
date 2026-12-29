@@ -62,7 +62,7 @@ pub(in crate::ui) struct Workspaces {
     #[serde(skip)]
     pub(super) changed: bool,
     #[serde(skip)]
-    next: Option<usize>,
+    pub(in crate::ui) next: Option<usize>,
     #[serde(skip)]
     name: String,
     #[serde(skip)]
@@ -265,6 +265,10 @@ impl Tabs {
         if let Some(next) = self.workspaces.next.take()
             && !current.locked()
         {
+            if current.conflict_dirty() {
+                current.leave = Some(state::Leave::Workspace(next));
+                return;
+            }
             self.switch_workspace(current, next, ui);
         }
         ui.dialog("rename-workspace")
@@ -293,7 +297,15 @@ impl Tabs {
                     ui.text(format_args!("该工作区的 {drafts} 份提交说明草稿将丢失。"))
                         .w_fill();
                 }
-                if dialogs::buttons(ui, "delete-workspace", "删除", current.locked()) {
+                if current.conflict_dirty() {
+                    ui.text("请先保存或重置当前冲突文件。");
+                }
+                if dialogs::buttons(
+                    ui,
+                    "delete-workspace",
+                    "删除",
+                    current.locked() || current.conflict_dirty(),
+                ) {
                     let groups = &mut self.workspaces;
                     groups.items.remove(groups.active);
                     if groups.items.is_empty() {

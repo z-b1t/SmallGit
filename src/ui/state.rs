@@ -1,4 +1,5 @@
 use super::*;
+use changes::conflict::Editor as ConflictEditor;
 use std::{
     sync::{
         Arc,
@@ -17,6 +18,16 @@ pub enum Focus {
     New,
     Restore,
 }
+pub enum Leave {
+    Choose(Source, usize),
+    Select(Option<usize>),
+    Search,
+    Job(Box<Job>),
+    Tab(usize),
+    Workspace(usize),
+    Close,
+    Exit,
+}
 pub enum Job {
     External(external::Open),
     Restore(PathBuf, Option<PathBuf>),
@@ -29,6 +40,7 @@ pub enum Job {
     Clone(String, PathBuf),
     Inspect(File),
     InspectConflict(Arc<git::Status>, String, git::ConflictOp),
+    SaveConflict(Box<git::ConflictPreview>, bool),
     InspectBatch(Arc<git::Status>, Vec<File>, bool),
     DiscardDiff(File),
     Repository,
@@ -59,6 +71,8 @@ impl Job {
             Self::Clone(..) => "克隆仓库",
             Self::Inspect(_) | Self::InspectConflict(..) | Self::InspectBatch(..) => "核对文件版本",
             Self::DiscardDiff(_) => "读取差异",
+            Self::SaveConflict(_, true) => "解决冲突并暂存",
+            Self::SaveConflict(_, false) => "保存冲突文件",
             Self::Repository => "读取仓库设置",
             Self::Write(
                 Action::Pull { .. }
@@ -97,7 +111,11 @@ impl Job {
     fn writing(&self) -> bool {
         matches!(
             self,
-            Self::Write(_) | Self::ApplyPull(_) | Self::Publish(..) | Self::Clone(..)
+            Self::Write(_)
+                | Self::ApplyPull(_)
+                | Self::Publish(..)
+                | Self::Clone(..)
+                | Self::SaveConflict(..)
         )
     }
 }
@@ -114,6 +132,8 @@ enum Outcome {
     Search(git::SearchPage, usize),
     Confirm(git::DiscardPlan),
     Conflict(Box<git::ConflictPlan>),
+    Preview(git::Result<(Box<ConflictEditor>, Patch)>),
+    Saved(Box<git::ConflictPreview>),
     Batch(Box<git::DiscardBatch>),
     DiscardDiff(Patch),
     Repository(Box<git::RepositoryConfig>),
@@ -205,6 +225,8 @@ pub struct State {
     pub selected: Option<(Source, usize)>,
     history_path: Option<String>,
     pub patch: Patch,
+    pub conflict: Option<Box<ConflictEditor>>,
+    pub leave: Option<Leave>,
     pub files_only: bool,
     pub search: history::Search,
     pub filter: history::Filter,
@@ -245,6 +267,8 @@ impl Default for State {
             selected: None,
             history_path: None,
             patch: Patch::default(),
+            conflict: None,
+            leave: None,
             files_only: false,
             search: Default::default(),
             filter: Default::default(),
@@ -308,9 +332,18 @@ impl State {
                 scope.count = settings.page;
             }
         }
-        if self.settings.context != settings.context
-            || self.settings.ignore_space != settings.ignore_space
-            || self.settings.git_path != settings.git_path
+        if let Some(editor) = &mut self.conflict
+            && !editor.preview.blocks.is_empty()
+            && (self.settings.context != settings.context
+                || self.settings.ignore_space != settings.ignore_space)
+        {
+            self.patch = editor.patch(&settings);
+            editor.jump = true;
+        }
+        if self.conflict.is_none()
+            && (self.settings.context != settings.context
+                || self.settings.ignore_space != settings.ignore_space
+                || self.settings.git_path != settings.git_path)
         {
             self.patch = Patch::note("读取差异…");
         }
@@ -327,7 +360,9 @@ impl State {
         tab.install(repo, Focus::Restore);
         tab.file_view(&Source::Work);
         tab.file_view(&Source::Index);
-        if let Some(Job::Diff(source, file)) = tab.queue.take() {
+        if matches!(&tab.queue, Some(Job::Diff(_, f)) if f.code != 'U')
+            && let Some(Job::Diff(source, file)) = tab.queue.take()
+        {
             tab.patch = git
                 .patch(&source, &file)
                 .unwrap_or_else(|_| Patch::note("无法读取差异，请刷新重试。"));
@@ -438,6 +473,19 @@ impl State {
         if self.locked() {
             return;
         }
+        if self.conflict_dirty()
+            && !matches!(
+                job,
+                Job::SaveConflict(..)
+                    | Job::Repository
+                    | Job::Inspect(_)
+                    | Job::InspectBatch(..)
+                    | Job::DiscardDiff(_)
+            )
+        {
+            self.leave = Some(Leave::Job(Box::new(job)));
+            return;
+        }
         self.cancel_preview();
         self.queue = Some(job);
     }
@@ -462,6 +510,9 @@ impl State {
         debug_assert!(!self.locked());
         self.cancel_preview();
         self.queue = None;
+        if self.conflict.take().is_some() {
+            self.patch = Patch::note("读取差异…");
+        }
         self.editor.discard = None;
         self.forms.discard = None;
         self.last_used = std::time::Instant::now();
@@ -575,6 +626,10 @@ impl State {
         }
     }
     pub fn show_search(&mut self) {
+        if self.conflict_dirty() {
+            self.leave = Some(Leave::Search);
+            return;
+        }
         self.search.focus = true;
         if self.search.open {
             return;
@@ -637,6 +692,13 @@ impl State {
             return;
         }
         if let Some(f) = self.list(&src).get(index).cloned() {
+            if self.conflict_dirty() {
+                if self.selected.as_ref() != Some(&(src.clone(), index)) {
+                    self.leave = Some(Leave::Choose(src, index));
+                }
+                return;
+            }
+            self.conflict = None;
             self.editor.marked.clear();
             self.editor.anchor = index;
             self.selected = Some((src.clone(), index));
@@ -645,6 +707,10 @@ impl State {
         }
     }
     pub fn select(&mut self, commit: Option<usize>) {
+        if self.conflict_dirty() {
+            self.leave = Some(Leave::Select(commit));
+            return;
+        }
         self.select_with_path(commit, None);
     }
     fn select_with_path(&mut self, commit: Option<usize>, previous: Option<(Source, String)>) {
@@ -656,6 +722,7 @@ impl State {
         self.queue = None;
         self.cancel_preview();
         self.commit = commit;
+        self.conflict = None;
         self.selected = None;
         self.files = Vec::new();
         self.details = Default::default();
@@ -972,7 +1039,20 @@ impl State {
                 }
             }
             Ok(Outcome::Diff(patch)) => self.patch = patch,
+            Ok(Outcome::Preview(result)) => self.set_conflict(result),
+            Ok(Outcome::Saved(preview)) => {
+                self.conflict.as_mut().unwrap().saved(*preview);
+                ui.toast("冲突文件已保存，尚未暂存").success();
+                self.continue_leave(ui, tabs);
+            }
             Ok(Outcome::LocalStatus(label, status)) => {
+                let resolved = self
+                    .selected_file()
+                    .is_some_and(|f| f.code == 'U' && !status.unmerged.contains_key(&f.path));
+                if resolved {
+                    self.conflict = None;
+                    self.patch = Patch::note("读取差异…");
+                }
                 if status.head == *self.repo.current()
                     && status.upstream == self.repo.status.upstream
                     && status.ahead == self.repo.status.ahead
@@ -980,6 +1060,10 @@ impl State {
                     && status.has_changes() == self.repo.status.has_changes()
                 {
                     let last = self.selected_path();
+                    let matches = self.editor.file_filter();
+                    let next = resolved
+                        .then(|| status.work.iter().position(|f| f.code == 'U' && matches(f)))
+                        .flatten();
                     self.repo.status = status.into();
                     self.indices = Default::default();
                     self.pending_views = None;
@@ -989,7 +1073,9 @@ impl State {
                     self.find = Default::default();
                     self.jump = true;
                     self.reindex();
-                    self.select_with_path(None, last);
+                    let target =
+                        next.map(|i| (Source::Work, self.repo.status.work[i].path.clone()));
+                    self.select_with_path(None, target.or(last));
                     ui.toast(format_args!("{label}成功")).success();
                 } else {
                     self.notice = format!("{label}成功");
@@ -1029,6 +1115,7 @@ impl State {
                 self.scope(scope, Focus::Work);
             }
             Err(err) => {
+                self.leave = None;
                 if self.selected.is_some() && self.patch.note == "读取差异…" {
                     self.patch = Patch::note("无法读取差异，请刷新重试。");
                 }
@@ -1038,7 +1125,7 @@ impl State {
                     format!("{}，但刷新失败。\n{err}", std::mem::take(&mut self.notice))
                 };
                 ui.open_dialog("error");
-                if write && !cloned && self.ready() {
+                if write && !cloned && self.ready() && !self.conflict_dirty() {
                     self.scope(self.repo.scope.clone(), Focus::Work);
                 }
             }
@@ -1091,6 +1178,7 @@ impl State {
             ),
         });
         let head = self.repo.current().clone();
+        let status = self.repo.status.clone();
         let push = self.editor.push && self.repo.push_target().is_some();
         let wake = ui.waker();
         thread::spawn(move || {
@@ -1114,6 +1202,16 @@ impl State {
                     .clone_into(&url, &path)
                     .map(|r| Outcome::Loaded(Box::new(r), Focus::New)),
                 Job::Inspect(f) => git.prepare_discard(&f).map(Outcome::Confirm),
+                Job::SaveConflict(mut preview, stage) => {
+                    git.save_conflict(&mut preview, stage).and_then(|()| {
+                        if stage {
+                            return git
+                                .status()
+                                .map(|s| Outcome::LocalStatus("解决冲突并暂存", Box::new(s)));
+                        }
+                        Ok(Outcome::Saved(preview))
+                    })
+                }
                 Job::InspectConflict(status, path, op) => git
                     .prepare_conflict(&status, &path, op)
                     .map(|plan| Outcome::Conflict(Box::new(plan))),
@@ -1191,6 +1289,9 @@ impl State {
                     })
                 }
                 Job::Files(_) => unreachable!(),
+                Job::Diff(Source::Work, file) if file.code == 'U' && !file.submodule => Ok(
+                    Outcome::Preview(ConflictEditor::read(&git, &status, &file.path)),
+                ),
                 Job::Diff(source, file) => git.patch(&source, &file).map(Outcome::Diff),
             };
             let _ = send.send(result);

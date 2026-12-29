@@ -180,6 +180,7 @@ impl App for Desktop {
             "discard-hunk",
             "reverse",
             "conflict",
+            "leave-conflict",
             "resolved",
             "clone",
             "merge",
@@ -221,8 +222,11 @@ impl App for Desktop {
                 chrome::browse(ui, s);
             } else if s.ready() && ui.shortcut_pressed(Shortcut::command('w')) {
                 s.close_tab = true;
+            } else if s.conflict_dirty() && ui.shortcut_pressed(Shortcut::command('s')) {
+                s.save_conflict(false);
             } else if ui.key_pressed(Key::F5)
                 || (s.settings.refresh_focus
+                    && !s.conflict_dirty()
                     && focused
                     && !self.focused
                     && !s.busy()
@@ -344,6 +348,7 @@ impl App for Desktop {
         self.preferences.show(ui, s, &mut self.tabs);
         self.tabs.finish(ui, s);
         self.tabs.finish_workspace(ui, s);
+        s.leave_dialog(ui, &mut self.tabs);
         self.fetch.tick(
             ui,
             s,
@@ -384,6 +389,10 @@ impl App for Desktop {
     }
     fn close_requested(&mut self, _: cpui::Window) -> bool {
         if self.state.writing() {
+            return false;
+        }
+        if self.state.conflict_dirty() {
+            self.state.leave = Some(state::Leave::Exit);
             return false;
         }
         if self.state.loading(Focus::New) {

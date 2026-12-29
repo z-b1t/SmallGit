@@ -75,7 +75,7 @@ impl TabLoad {
                         Source::Index => &repo.status.staged,
                         Source::History { .. } => return None,
                     };
-                    if !files.contains(&file) {
+                    if file.code == 'U' || !files.contains(&file) {
                         return None;
                     }
                     let patch = git.patch(&source, &file).ok()?;
@@ -102,7 +102,7 @@ pub struct Tabs {
     active: usize,
     grab_x: f32,
     dragged: Option<PathBuf>,
-    next: Option<usize>,
+    pub(super) next: Option<usize>,
     close: Option<usize>,
     closing_active: bool,
     validation: Option<mpsc::Receiver<PathBuf>>,
@@ -307,9 +307,9 @@ impl Tabs {
         identity_changed: bool,
     ) {
         let old = &current.settings;
-        let reload = identity_changed
-            || old.git_path != settings.git_path
-            || old.page != settings.page
+        let reload_repo =
+            identity_changed || old.git_path != settings.git_path || old.page != settings.page;
+        let reload = reload_repo
             || old.context != settings.context
             || old.ignore_space != settings.ignore_space;
         if old.git_path != settings.git_path {
@@ -338,7 +338,13 @@ impl Tabs {
         }
         self.trim_cache(settings.cached_tabs);
         current.apply_settings(settings);
-        if reload {
+        if reload_repo
+            || (reload
+                && current
+                    .conflict
+                    .as_ref()
+                    .is_none_or(|e| e.preview.blocks.is_empty()))
+        {
             current.refresh();
         }
     }
@@ -503,10 +509,19 @@ impl Tabs {
             && let Some(to) = self.next.take()
             && (to != self.active || current.tab_target().is_some())
         {
+            if current.conflict_dirty() {
+                current.leave = Some(state::Leave::Tab(to));
+                return;
+            }
             self.activate(current, to, false);
             ui.request_repaint();
         }
         if let Some(i) = self.close {
+            if i == self.active && current.conflict_dirty() {
+                self.close = None;
+                current.leave = Some(state::Leave::Close);
+                return;
+            }
             let target = self.at(current, i);
             if !target.has_draft() {
                 self.close = None;

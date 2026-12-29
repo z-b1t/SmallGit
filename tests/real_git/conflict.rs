@@ -173,3 +173,95 @@ fn conflict_rejects_binary_remerge_and_directory_replacement() {
     );
     assert_eq!(g.status().unwrap().unmerged, status.unmerged);
 }
+
+#[test]
+fn conflict_preview_preserves_context_and_pending_markers_and_stages_only_this_file() {
+    let tmp = Fixture::new();
+    let g = tmp.repo();
+    let path = "冲突 [1].txt";
+    let status = merge(
+        &g,
+        &[
+            (path, Some("local\n"), Some("other\n")),
+            ("second", Some("A"), Some("B")),
+        ],
+    );
+    let mut original = g.conflict_preview(&status, path).unwrap();
+    assert_eq!(original.blocks.len(), 1);
+    assert_eq!(original.blocks[0].current_label, "HEAD");
+    assert_eq!(original.blocks[0].incoming_label, "other");
+    let plan = g.prepare_conflict(&status, path, Resolve).unwrap();
+    assert!(
+        g.execute(&status.head, &Action::Conflict(Box::new(plan)))
+            .is_err()
+    );
+    let raw = "\u{feff}before\r\n<<<<<<< HEAD\r\n\t甲\r\n||||||| base\r\nold\r\n=======\r\n\t乙\r\n>>>>>>> incoming\r\nmiddle\r\n<<<<<<< HEAD\r\nleft\r\n=======\r\nright\r\n>>>>>>> other\r\nafter";
+    write(&g, path, raw);
+    original.blocks[0].resolution = Resolution::Current;
+    assert!(g.save_conflict(&mut original, true).is_err());
+    let mut p = g.conflict_preview(&status, path).unwrap();
+    assert_eq!(p.blocks.len(), 2);
+    assert_eq!(p.blocks[0].base.as_deref(), Some("old\r\n"));
+    assert_eq!(p.merged(false).unwrap(), raw);
+    p.blocks[0].resolution = Resolution::Incoming;
+    assert!(
+        p.merged(false)
+            .unwrap()
+            .starts_with("\u{feff}before\r\n\t乙\r\nmiddle")
+    );
+    p.blocks[0].resolution = Resolution::Both;
+    assert!(g.save_conflict(&mut p, true).is_err());
+    assert_eq!(fs::read_to_string(g.root.join(path)).unwrap(), raw);
+    g.save_conflict(&mut p, false).unwrap();
+    assert_eq!(g.status().unwrap().unmerged, status.unmerged);
+    let mut p = g.conflict_preview(&status, path).unwrap();
+    assert_eq!(p.blocks.len(), 1);
+    assert!(p.text.ends_with(&raw[raw.find("middle").unwrap()..]));
+    p.blocks[0].resolution = Resolution::Incoming;
+    g.save_conflict(&mut p, true).unwrap();
+    assert_eq!(
+        fs::read_to_string(g.root.join(path)).unwrap(),
+        "\u{feff}before\r\n\t甲\r\n\t乙\r\nmiddle\r\nright\r\nafter"
+    );
+    assert_eq!(g.status().unwrap().conflicts, 1);
+    assert_eq!(
+        g.read(&["show", &format!(":0:{path}")]).unwrap(),
+        fs::read(g.root.join(path)).unwrap()
+    );
+    assert!(g.save_conflict(&mut p, false).is_err());
+}
+
+#[test]
+fn conflict_preview_handles_custom_markers_empty_sides_and_external_edits() {
+    let tmp = Fixture::new();
+    let g = tmp.repo();
+    write(&g, ".gitattributes", "file conflict-marker-size=10\n");
+    let status = merge(&g, &[("file", Some("ours\n"), Some("theirs\n"))]);
+    let mut p = g.conflict_preview(&status, "file").unwrap();
+    assert_eq!(p.blocks.len(), 1);
+    p.blocks[0].resolution = Resolution::Current;
+    assert_eq!(p.merged(true).unwrap(), "ours\n");
+    write(
+        &g,
+        "file",
+        "<<<<<<<<<< HEAD\n==========\nR\n>>>>>>>>>> incoming\n",
+    );
+    let mut p = g.conflict_preview(&status, "file").unwrap();
+    p.blocks[0].resolution = Resolution::Current;
+    assert_eq!(p.merged(true).unwrap(), "");
+    write(&g, "file", "<<<<<<<<<< HEAD\nmissing marker\n");
+    assert!(g.conflict_preview(&status, "file").is_err());
+    write(&g, "file", "external edit\n");
+    assert!(g.save_conflict(&mut p, false).is_err());
+    let mut p = g.conflict_preview(&status, "file").unwrap();
+    assert!(p.blocks.is_empty());
+    let patch = g.conflict_diff("file", true).unwrap();
+    assert!(
+        patch
+            .lines
+            .iter()
+            .any(|l| l.kind == '+' && l.text == "external edit")
+    );
+    g.save_conflict(&mut p, true).unwrap();
+    assert_eq!(g.text(&["show", ":file"]).unwrap(), "external edit");
+}

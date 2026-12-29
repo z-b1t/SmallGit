@@ -40,7 +40,7 @@ impl AutoFetch {
         }) {
             self.running = None;
         }
-        if modal || s.busy() || s.picking_folder {
+        if modal || s.busy() || s.picking_folder || s.conflict_dirty() {
             return;
         }
         let now = ui.elapsed();

@@ -952,7 +952,7 @@ fn load_more(ui: &mut Ui<'_>, s: &mut State, list: &cpui::Response) {
                 *requested = false;
                 return;
             }
-            if s.busy() || (!down && (*requested || !scrolled)) {
+            if s.busy() || s.conflict_dirty() || (!down && (*requested || !scrolled)) {
                 return;
             }
             *requested = true;
