@@ -352,7 +352,7 @@ pub(super) fn show(ui: &mut Ui<'_>, s: &mut State) {
     let form = match &mut s.forms.network {
         Some(Dialog::Transfer(form)) => form,
         Some(Dialog::Compare(view)) => {
-            view.show(ui, s.editor.hide_numbers);
+            view.show(ui, &mut s.editor);
             return;
         }
         Some(Dialog::Delete(remote, target)) => {

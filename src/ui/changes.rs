@@ -2,6 +2,35 @@ use super::*;
 use cpui::{Font, Rect, Sizing, TextDirection};
 use std::sync::Arc;
 
+mod split;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub(super) enum DiffMode {
+    #[default]
+    Unified,
+    Split,
+}
+
+impl DiffMode {
+    pub(super) fn toggle(&mut self, ui: &mut Ui<'_>) {
+        let (icon, label, next) = match self {
+            Self::Unified => (I::SingleColumn, "切换到双栏预览", Self::Split),
+            Self::Split => (I::SplitView, "切换到单栏预览", Self::Unified),
+        };
+        if ui
+            .button(label)
+            .icon(icon)
+            .icon_only()
+            .small()
+            .ghost()
+            .tooltip(label)
+            .clicked()
+        {
+            *self = next;
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Details {
     pub info: git::CommitDetails,
@@ -753,45 +782,60 @@ fn hunk_header(
     }
     let action = ui.row().w_fill().h(26).pr(4).gap(4).children(|ui| {
         divider(ui);
-        let n = patch.headers.partition_point(|&header| header <= row);
-        if let Some(source) = source
-            && let Some(hunk) = patch.hunk(file, n)
-        {
-            ui.text(hunk.label())
-                .text_color(palette.gutter)
-                .text_size(11)
-                .w_fill()
-                .truncate();
-            if matches!(source, Source::History { .. }) {
-                return ui
-                    .button("回滚区块")
-                    .w(78)
-                    .outline()
-                    .small()
-                    .clicked()
-                    .then(|| Action::Reverse {
-                        source: source.clone(),
-                        file: hunk.file,
-                        hunk: Some(n),
-                    });
-            }
-            return hunk_actions(ui, &hunk, *source == Source::Index)
-                .map(|op| Action::Hunk(op, hunk));
-        }
-        ui.text(format_args!("块 {n}   {}", patch.lines[row].text))
-            .text_size(11)
-            .text_color(palette.gutter)
-            .w_fill()
-            .truncate();
-        if source.is_some() {
-            ui.text("请按文件操作")
-                .text_size(11)
-                .text_color(palette.gutter);
-        }
-        None
+        hunk_controls(ui, file, patch, row, source)
     });
     ui.row().w_fill().h(1).bg(palette.divider).children(|_| {});
     action
+}
+
+fn hunk_controls(
+    ui: &mut Ui<'_>,
+    file: &File,
+    patch: &Patch,
+    row: usize,
+    source: Option<&Source>,
+) -> Option<Action> {
+    let palette = colors(ui);
+    let n = patch.headers.partition_point(|&header| header <= row);
+    if let Some(source) = source
+        && let Some(hunk) = patch.hunk(file, n)
+    {
+        match source {
+            Source::Work if ui.available_width() < 205. => ui.spacer(),
+            _ => {
+                ui.text(hunk.label())
+                    .text_color(palette.gutter)
+                    .text_size(11)
+                    .w_fill()
+                    .truncate();
+            }
+        }
+        if matches!(source, Source::History { .. }) {
+            return ui
+                .button("回滚区块")
+                .w(78)
+                .outline()
+                .small()
+                .clicked()
+                .then(|| Action::Reverse {
+                    source: source.clone(),
+                    file: hunk.file,
+                    hunk: Some(n),
+                });
+        }
+        return hunk_actions(ui, &hunk, *source == Source::Index).map(|op| Action::Hunk(op, hunk));
+    }
+    ui.text(format_args!("块 {n}   {}", patch.lines[row].text))
+        .text_size(11)
+        .text_color(palette.gutter)
+        .w_fill()
+        .truncate();
+    if source.is_some() {
+        ui.text("请按文件操作")
+            .text_size(11)
+            .text_color(palette.gutter);
+    }
+    None
 }
 
 fn hunk_actions(ui: &mut Ui<'_>, hunk: &git::Hunk, staged: bool) -> Option<git::HunkOp> {
@@ -804,8 +848,21 @@ fn hunk_actions(ui: &mut Ui<'_>, hunk: &git::Hunk, staged: bool) -> Option<git::
             .clicked()
             .then_some(HunkOp::Unstage);
     }
-    let stage = ui.button("暂存区块").w(67).outline().small().clicked();
-    if hunk.file.can_discard() && ui.button("丢弃区块").w(77).outline().small().clicked() {
+    let width = ((ui.available_width() - 8.) * 0.5).floor();
+    let stage = ui
+        .button("暂存区块")
+        .w(width.min(67.))
+        .outline()
+        .small()
+        .clicked();
+    if hunk.file.can_discard()
+        && ui
+            .button("丢弃区块")
+            .w(width.min(77.))
+            .outline()
+            .small()
+            .clicked()
+    {
         return Some(HunkOp::Discard);
     }
     stage.then_some(HunkOp::Stage)
@@ -814,6 +871,7 @@ fn hunk_actions(ui: &mut Ui<'_>, hunk: &git::Hunk, staged: bool) -> Option<git::
 fn diff(ui: &mut Ui<'_>, s: &mut State) {
     let palette = colors(ui);
     let editable = s.commit.is_none();
+    let mut mode = s.editor.diff_mode;
     let mut hide_numbers = s.editor.hide_numbers;
     let mut show_spaces = !s.editor.hide_spaces;
     let Some(f) = s.selected_file() else {
@@ -865,9 +923,19 @@ fn diff(ui: &mut Ui<'_>, s: &mut State) {
                 .text_color(palette.code)
                 .text_size(11)
                 .selectable();
+            if mode == DiffMode::Split && patch.note.is_empty() && ui.available_width() >= 440. {
+                ui.text(format_args!("+{}", patch.adds))
+                    .text_size(11)
+                    .text_color(palette.teal);
+                ui.text(format_args!("−{}", patch.dels))
+                    .text_size(11)
+                    .text_color(palette.red);
+            }
+            mode.toggle(ui);
             let more = ui
                 .button("")
                 .icon(I::More)
+                .ml(SCROLLBAR - bar)
                 .w(26)
                 .ghost()
                 .small()
@@ -930,26 +998,25 @@ fn diff(ui: &mut Ui<'_>, s: &mut State) {
             return;
         }
     }
-    if !patch.note.is_empty() {
-        center(ui, &patch.note);
-        s.editor.hide_numbers = hide_numbers;
-        s.editor.hide_spaces = !show_spaces;
-        return;
-    }
-    let key = (
-        &f.path,
-        &s.commit,
-        s.selected.as_ref().map(|v| matches!(v.0, Source::Index)),
-    );
-    let operation = patch_view(
-        ui,
-        key,
-        f,
-        patch,
-        hide_numbers,
-        show_spaces,
-        s.selected.as_ref().map(|(source, _)| source),
-    );
+    let operation = match patch.note.is_empty() {
+        false => {
+            center(ui, &patch.note);
+            None
+        }
+        true => patch_view(
+            ui,
+            (
+                &f.path,
+                &s.commit,
+                s.selected.as_ref().map(|v| matches!(v.0, Source::Index)),
+            ),
+            f,
+            patch,
+            &s.editor,
+            s.selected.as_ref().map(|(source, _)| source),
+        ),
+    };
+    s.editor.diff_mode = mode;
     s.editor.hide_numbers = hide_numbers;
     s.editor.hide_spaces = !show_spaces;
     match operation {
@@ -1031,22 +1098,36 @@ pub(super) fn code_line(
         });
 }
 
+fn visible_text(text: &str, offset: f32, cell: f32, width: f32) -> (&str, f32) {
+    if text.len() <= 1024 || !text.is_ascii() {
+        return (text, 0.);
+    }
+    let first = ((offset / cell) as usize)
+        .saturating_sub(48)
+        .min(text.len());
+    let end = (first + (width / cell).ceil() as usize + 80).min(text.len());
+    (&text[first..end], first as f32 * cell)
+}
+
 pub(super) fn patch_view(
     ui: &mut Ui<'_>,
     key: impl std::hash::Hash,
     f: &File,
     patch: &Patch,
-    hide_numbers: bool,
-    show_spaces: bool,
+    editor: &composer::Editor,
     source: Option<&Source>,
 ) -> Option<Action> {
     let mut operation = None;
     let bar = ui.local("diff-bar", f32::default);
-    let next_bar = ui.key(key, |ui| {
+    let next_bar = ui.key((key, editor.diff_mode), |ui| {
+        if editor.diff_mode == DiffMode::Split {
+            operation = split::show(ui, f, patch, editor, source);
+            return SCROLLBAR;
+        }
         let view_width = ui.available_width().max(260.) - bar;
         let font = Font::new(CODE_FONT, ui.theme().text_size(CODE_SIZE));
         let cell = ui.font_system().metrics(font).cell;
-        let gutter = match hide_numbers {
+        let gutter = match editor.hide_numbers {
             true => 0.,
             false => GUTTER_WIDTH,
         };
@@ -1071,25 +1152,9 @@ pub(super) fn patch_view(
                                 }
                                 return;
                             }
-                            let numbers = (!hide_numbers).then_some([line.old, line.new]);
-                            let body = &line.text;
-                            if body.len() > 1024 && body.is_ascii() {
-                                let first = ((offset / cell) as usize)
-                                    .saturating_sub(48)
-                                    .min(body.len());
-                                let end = (first + (view_width / cell).ceil() as usize + 80)
-                                    .min(body.len());
-                                code_line(
-                                    ui,
-                                    numbers,
-                                    line.kind,
-                                    &body[first..end],
-                                    show_spaces,
-                                    first as f32 * cell,
-                                );
-                                return;
-                            }
-                            code_line(ui, numbers, line.kind, body, show_spaces, 0.);
+                            let numbers = (!editor.hide_numbers).then_some([line.old, line.new]);
+                            let (body, skip) = visible_text(&line.text, offset, cell, view_width);
+                            code_line(ui, numbers, line.kind, body, !editor.hide_spaces, skip);
                         })
                 })
             });

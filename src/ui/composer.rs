@@ -14,6 +14,7 @@ pub struct Editor {
     pub search: String,
     pub by_path: bool,
     pub short_paths: bool,
+    pub diff_mode: changes::DiffMode,
     pub hide_numbers: bool,
     pub hide_spaces: bool,
     pub discard: Option<git::Hunk>,

@@ -114,7 +114,7 @@ impl Comparison {
         self.task = None;
     }
 
-    pub(super) fn show(&mut self, ui: &mut Ui<'_>, hide_numbers: bool) {
+    pub(super) fn show(&mut self, ui: &mut Ui<'_>, editor: &mut composer::Editor) {
         let palette = colors(ui);
         self.poll();
         let (width, height) = ui.window_size();
@@ -185,6 +185,7 @@ impl Comparison {
                                     .text_color(palette.teal);
                                 ui.text(format_args!("−{}", self.patch.dels))
                                     .text_color(palette.red);
+                                editor.diff_mode.toggle(ui);
                             });
                         if self.patch.note.is_empty() {
                             changes::patch_view(
@@ -192,8 +193,7 @@ impl Comparison {
                                 (&self.target.oid, &file.path),
                                 file,
                                 &self.patch,
-                                hide_numbers,
-                                self.settings.show_spaces,
+                                editor,
                                 None,
                             );
                         } else {

@@ -41,7 +41,7 @@ impl Form {
         ui: &mut Ui<'_>,
         files: &[File],
         height: f32,
-        show_spaces: bool,
+        editor: &mut composer::Editor,
     ) -> Option<Job> {
         let palette = colors(ui);
         let view = self.index.view(files, &self.query, self.by_path);
@@ -181,9 +181,10 @@ impl Form {
                                 .text_color(palette.teal);
                             ui.text(format_args!("−{}", self.patch.dels))
                                 .text_color(palette.red);
+                            editor.diff_mode.toggle(ui);
                         });
                     if self.patch.note.is_empty() {
-                        changes::patch_view(ui, &f.path, f, &self.patch, false, show_spaces, None);
+                        changes::patch_view(ui, &f.path, f, &self.patch, editor, None);
                     } else {
                         center(ui, &self.patch.note);
                     }
@@ -303,7 +304,7 @@ pub(super) fn show(ui: &mut Ui<'_>, s: &mut State) {
                     ui.text("将丢失上述所有修改，包括已暂存的新文件。未跟踪文件和忽略的文件会保留。").w_fill().text_color(palette.red);
                 });
             } else {
-                job = form.files(ui, &status.work, (height - 320.).clamp(160., 286.), s.settings.show_spaces);
+                job = form.files(ui, &status.work, (height - 320.).clamp(160., 286.), &mut s.editor);
             }
             rule(ui);
             ui.row().w_fill().h(41).px(9).gap(7).children(|ui| {

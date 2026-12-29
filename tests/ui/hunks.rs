@@ -1,6 +1,57 @@
 use super::*;
 
 #[test]
+fn split_previews_pair_changes_and_keep_the_original_hunks() {
+    let (_tmp, g) = fixture();
+    let path = g.root.join("score.ts");
+    let base: String = (1..=70).map(|n| format!("score += {n}\n")).collect();
+    fs::write(&path, &base).unwrap();
+    g.read(&["add", "."]).unwrap();
+    g.read(&["commit", "-qm", "base"]).unwrap();
+    let first = base.replace("score += 4\n", "score += bonus\nscore += coins\n");
+    let bonus: String = (1..=26).map(|i| format!("reward({i})\n")).collect();
+    let edited = first
+        .replace("score += 16\n", "")
+        .replace("score += 30", &format!("{bonus}score += 30"))
+        .replace("score += 60", "return score");
+    fs::write(&path, edited).unwrap();
+    let mut w = WindowTest {
+        app: Desktop::new(Some(g.root.clone())),
+        ctx: Context::new(Theme {
+            motion: 0.,
+            ..colors::theme(true)
+        }),
+        screen: Offscreen::with_fonts(1440., 860., 1., &fonts()).unwrap(),
+    };
+    w.wait();
+    w.screenshot("diff-unified");
+    w.click_control(Role::Button, "切换到双栏预览");
+    w.screenshot("diff-aligned");
+    let old = w.control_rect(Role::Label, "score += 4", 0);
+    let new = w.control_rect(Role::Label, "score += bonus", 0);
+    assert!(old.x0 < new.x0);
+    assert_eq!(old.y0, new.y0);
+    let row = |w: &WindowTest, i| w.control_rect(Role::Label, "score += 5", i).y0;
+    assert_eq!(row(&w, 0), row(&w, 1));
+    w.ctx.input.pointer = Some((new.x0 as f32, new.y0 as f32));
+    w.ctx.input.scroll = 150.;
+    w.wait();
+    let left = w.control_rect(Role::Label, "score += 17", 0);
+    let right = w.control_rect(Role::Label, "score += 17", 1);
+    assert_eq!(left.y0, right.y0);
+    w.ctx.input.scroll = -1000.;
+    w.wait();
+    w.click_control(Role::Button, "差异显示设置");
+    w.click_control(Role::MenuItemCheckBox, "显示行号");
+    w.escape();
+    assert!(w.control_rect(Role::Label, "score += bonus", 0).x0 < new.x0);
+    w.click_control(Role::Button, "暂存区块");
+    assert_eq!(g.read(&["show", ":score.ts"]).unwrap(), first.as_bytes());
+    w.click_control(Role::Button, "切换到单栏预览");
+    w.control_rect(Role::Button, "切换到双栏预览", 0);
+}
+
+#[test]
 fn reverse_history_uses_the_clicked_file_and_selected_hunk() {
     let (_tmp, g) = fixture();
     for value in ["before", "after"] {
@@ -125,7 +176,10 @@ fn hunk_buttons_stay_visible_when_scrolling_wide_diffs() {
     fs::write(&path, before.replace("= 1", "= 2")).unwrap();
     let mut w = WindowTest {
         app: Desktop::new(Some(g.root.clone())),
-        ctx: Context::new(theme()),
+        ctx: Context::new(Theme {
+            motion: 0.,
+            ..theme()
+        }),
         screen: Offscreen::with_fonts(960., 620., 1., &fonts()).unwrap(),
     };
     w.wait();
@@ -164,6 +218,27 @@ fn hunk_buttons_stay_visible_when_scrolling_wide_diffs() {
             .any(|line| line.text.ends_with(&long))
     );
     assert!((original_x - button_x(&w)).abs() < 2.);
+    let toggle = w.control_rect(Role::Button, "切换到双栏预览", 0);
+    w.click_control(Role::Button, "切换到双栏预览");
+    assert_eq!(toggle, w.control_rect(Role::Button, "切换到单栏预览", 0));
+    let button = button_x(&w);
+    w.ctx.input.pointer = Some((812., 265.));
+    w.ctx.input.scroll_x = 250_000.;
+    w.wait();
+    w.screenshot("split-scrolled");
+    assert!((button - button_x(&w)).abs() < 0.01);
+    assert_eq!(
+        w.ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .filter(|(_, n)| {
+                n.value()
+                    .is_some_and(|s| s.ends_with("END_MARKER") && s.len() < 1024)
+            })
+            .count(),
+        2
+    );
     w.click_control(Role::Button, "暂存区块");
     assert_eq!(g.status().unwrap().staged.len(), 1);
     w.click_control(Role::Button, "取消暂存区块");
