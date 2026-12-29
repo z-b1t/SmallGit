@@ -137,13 +137,11 @@ pub(super) fn show(ui: &mut Ui<'_>, s: &mut State) {
                 }
                 let delete = form.page == 1;
                 let choices: Vec<_> = repo
-                    .refs
-                    .iter()
-                    .filter(|r| r.group == 0 && !r.is_current_branch(head))
+                    .available_branches()
                     .map(|r| (r.name.clone(), r.name.as_str()))
                     .collect();
                 if choices.is_empty() {
-                    ui.text("没有其他本地分支。").muted();
+                    ui.text("没有其他可用的本地分支。").muted();
                 } else if ui
                     .combobox(&mut form.target, &choices)
                     .placeholder("选择本地分支")
@@ -152,10 +150,7 @@ pub(super) fn show(ui: &mut Ui<'_>, s: &mut State) {
                 {
                     form.confirm = false;
                 }
-                let target = repo
-                    .refs
-                    .iter()
-                    .find(|r| r.group == 0 && !r.is_current_branch(head) && r.name == form.target);
+                let target = repo.available_branches().find(|r| r.name == form.target);
                 if delete {
                     ui.text("仅删除本地分支。Git 会阻止删除尚未合并的分支。")
                         .muted();

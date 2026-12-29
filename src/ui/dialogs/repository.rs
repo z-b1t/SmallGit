@@ -224,7 +224,7 @@ pub(super) fn show(ui: &mut Ui<'_>, s: &mut State) {
                 .disabled(locked)
                 .clicked()
             {
-                job = Some(Job::External(external::Open::Config));
+                job = Some(Job::External(external::Open::Config, s.repo.root.clone()));
             }
             ui.spacer();
             if actions(ui, "repository", "确定", locked) {

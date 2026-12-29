@@ -37,6 +37,80 @@ fn titles(w: &WindowTest) -> Vec<String> {
 }
 
 #[test]
+fn worktree_tabs_follow_branch_occupancy_and_remove_only_after_confirmation() {
+    let (tmp, g) = fixture();
+    g.read(&["commit", "--allow-empty", "-qm", "base"]).unwrap();
+    let mut w = launch(&tmp.0, Some(g.root.clone()));
+    w.app.state.draft = "保留主目录的草稿".into();
+    w.click_control(Role::Button, "创建工作树");
+    w.settle();
+    w.ctx.input.text.push_str("feature/ui");
+    w.frame();
+    w.settle();
+    w.screenshot("worktree-create");
+    w.click_control(Role::Button, "创建");
+    let linked = tmp.0.join("TapTap-feature-ui");
+    assert_eq!(w.app.state.repo.root, linked);
+    assert_eq!(w.app.state.repo.current().branch, "feature/ui");
+    assert!(w.app.state.draft.is_empty());
+    w.app.state.draft = "工作树草稿".into();
+    w.click(230., 45.);
+    assert_eq!(w.app.state.draft, "保留主目录的草稿");
+    w.settle();
+    w.screenshot("worktree-sidebar");
+    let branch = w.control_rect(Role::Label, "feature/ui", 0);
+    w.ctx.input.pointer = Some((85., (branch.y0 + 5.) as f32));
+    for _ in 0..2 {
+        w.ctx.input.pressed = true;
+        w.frame();
+        w.ctx.input.released = true;
+        w.frame();
+    }
+    w.wait();
+    assert_eq!(w.app.state.repo.root, linked);
+    assert_eq!(w.app.state.draft, "工作树草稿");
+    assert_eq!(w.app.tabs.other.len(), 1);
+    assert_eq!(g.status().unwrap().head.branch, "main");
+    w.click(230., 45.);
+    fs::write(g.root.join(".git/info/exclude"), "*.local\n").unwrap();
+    fs::write(linked.join("private.local"), "keep").unwrap();
+    let remove = |w: &mut WindowTest| {
+        let tree = w.control_rect(Role::Label, "feature/ui", 1);
+        w.context(85., (tree.y0 + 5.) as f32);
+        w.click_control(Role::MenuItem, "移除工作树…");
+        w.settle();
+    };
+    remove(&mut w);
+    w.screenshot("worktree-remove");
+    w.control_rect(Role::Label, "private.local", 0);
+    w.control_rect(
+        Role::Label,
+        "该工作树有未保存的提交说明草稿，移除后将丢失。",
+        0,
+    );
+    w.click_control(Role::Button, "取消");
+    assert!(linked.join("private.local").exists());
+    assert!(w.app.tabs.has_worktree_draft(&linked));
+    fs::remove_file(linked.join("private.local")).unwrap();
+    remove(&mut w);
+    w.click_control(Role::Button, "确认移除");
+    assert!(!linked.exists());
+    assert!(w.app.tabs.other.is_empty());
+    assert_eq!(w.app.state.repo.worktrees.len(), 1);
+    assert_eq!(
+        w.app.state.repo.available_branches().next().unwrap().name,
+        "feature/ui"
+    );
+    for file in ["workspaces.toml", "recent.txt"] {
+        assert!(
+            !fs::read_to_string(tmp.0.join(file))
+                .unwrap()
+                .contains("TapTap-feature-ui")
+        );
+    }
+}
+
+#[test]
 fn workspaces_keep_separate_tabs_and_in_memory_drafts() {
     let (tmp, g) = fixture();
     saved_tabs(&tmp.0, &g, &["other"]);

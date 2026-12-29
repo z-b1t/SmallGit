@@ -460,7 +460,7 @@ impl Tabs {
         self.library.remember(&repo);
         current.install(repo, Focus::New);
     }
-    fn index_of(&self, current: &State, path: &std::path::Path) -> Option<usize> {
+    pub(super) fn index_of(&self, current: &State, path: &std::path::Path) -> Option<usize> {
         (0..=self.other.len()).find(|&i| library::same_path(&self.at(current, i).repo.root, path))
     }
     pub fn panel(&mut self, ui: &mut Ui<'_>, current: &mut State, docked: bool) {

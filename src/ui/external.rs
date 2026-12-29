@@ -24,7 +24,7 @@ pub fn open(ui: &mut Ui<'_>, s: &mut State, tool: Open) {
         ui.toast("请先在「设置 → 外部工具」中选择冲突解决程序。");
         return;
     }
-    s.request(Job::External(tool));
+    s.request(Job::External(tool, s.repo.root.clone()));
 }
 
 // Resolve known executables outside the checkout. Never pass a file name through a shell.

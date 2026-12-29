@@ -197,6 +197,40 @@ impl Workspaces {
 }
 
 impl Tabs {
+    pub fn has_worktree_draft(&self, path: &Path) -> bool {
+        self.other
+            .iter()
+            .any(|s| library::same_path(&s.repo.root, path) && s.has_draft())
+            || self
+                .workspaces
+                .items
+                .iter()
+                .any(|w| w.drafts.keys().any(|p| library::same_path(p, path)))
+    }
+
+    pub fn forget_worktree(&mut self, current: &mut State, path: &Path) {
+        if let Some(i) = self.index_of(current, path)
+            && i != self.active
+        {
+            self.remove(current, i);
+        }
+        for workspace in &mut self.workspaces.items {
+            if let Some(i) = workspace
+                .roots
+                .iter()
+                .position(|p| library::same_path(p, path))
+            {
+                let removed = workspace.roots.remove(i);
+                workspace.drafts.remove(&removed);
+                if i < workspace.active || workspace.active == workspace.roots.len() {
+                    workspace.active = workspace.active.saturating_sub(1);
+                }
+                self.workspaces.changed = true;
+            }
+        }
+        self.library.forget(path);
+    }
+
     fn capture(&mut self, current: &State) {
         let mut roots = Vec::new();
         let mut active = 0;

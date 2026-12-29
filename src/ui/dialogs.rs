@@ -4,6 +4,7 @@ mod discard;
 mod network;
 mod repository;
 mod stash;
+mod worktree;
 pub use discard::open_discard;
 pub use network::open_network;
 pub use stash::open_stash;
@@ -105,6 +106,8 @@ fn label(ui: &mut Ui<'_>, text: &str, width: u32) {
 #[derive(Default)]
 pub struct Forms {
     branch: branch::Form,
+    pub worktree: worktree::Form,
+    pub removal: Option<git::WorktreeRemoval>,
     network: Option<network::Dialog>,
     pub repository: Option<repository::Form>,
     pub submodule: Option<git::Submodule>,
@@ -135,7 +138,7 @@ pub fn buttons(ui: &mut Ui<'_>, key: &str, title: &str, disabled: bool) -> bool 
         go
     })
 }
-pub fn show(ui: &mut Ui<'_>, s: &mut State) {
+pub fn show(ui: &mut Ui<'_>, s: &mut State, tabs: &Tabs) {
     let palette = colors(ui);
     ui.dialog("open-path")
         .title("打开本地 Git 仓库")
@@ -167,6 +170,7 @@ pub fn show(ui: &mut Ui<'_>, s: &mut State) {
     });
     composer::dialogs(ui, s);
     branch::show(ui, s);
+    worktree::show(ui, s, tabs);
     network::show(ui, s);
     repository::show(ui, s);
     discard::show(ui, s);

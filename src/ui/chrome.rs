@@ -547,6 +547,98 @@ fn submodule_tree(
     }
 }
 
+fn worktree_tools(ui: &mut Ui<'_>, tree: &git::Worktree, job: &mut Option<Job>) {
+    for (label, icon, tool) in [
+        ("在文件夹中查看", I::FolderOpen, external::Open::Folder),
+        ("在外部编辑器中打开", I::Code, external::Open::Editor(None)),
+        ("在终端中打开", I::Terminal, external::Open::Terminal),
+    ] {
+        if ui.menu_item(label).icon(icon).clicked() {
+            *job = Some(Job::External(tool, tree.path.clone()));
+        }
+    }
+}
+
+fn worktree_row(ui: &mut Ui<'_>, tree: &git::Worktree, current: bool, job: &mut Option<Job>) {
+    let palette = colors(ui);
+    let (_, entry) = ui
+        .row()
+        .h(27)
+        .pl(31)
+        .pr(8)
+        .gap(6)
+        .w_fill()
+        .hover(|r| r.bg(palette.hover))
+        .children_with_response(|ui| {
+            let (icon, color) = match (current, tree.prunable) {
+                (true, _) => (I::Check, palette.blue),
+                (_, true) => (I::Warning, palette.red),
+                _ => (I::Folder, palette.muted),
+            };
+            ui.icon(icon).size(14).text_color(color);
+            ui.text(tree.label())
+                .w_fill()
+                .truncate()
+                .when(current, |t| t.font_bold().text_color(palette.blue));
+            if tree.main {
+                ui.text("主").text_size(12).muted();
+            }
+            if tree.locked {
+                ui.icon(I::Lock).size(13).text_color(palette.muted);
+            }
+            if tree.prunable {
+                ui.text("失效").text_size(12).text_color(palette.red);
+            }
+        });
+    ui.tooltip(&entry, tree.path.display());
+    if entry.double_clicked() && !current && !tree.prunable {
+        *job = Some(Job::OpenWorktree(tree.path.clone()));
+    }
+    ui.context_menu(&entry).children(|ui| {
+        if !tree.prunable {
+            if ui
+                .menu_item("打开工作树")
+                .icon(I::ListTree)
+                .disabled(current)
+                .clicked()
+            {
+                *job = Some(Job::OpenWorktree(tree.path.clone()));
+            }
+            worktree_tools(ui, tree, job);
+            ui.menu_separator();
+        }
+        if ui.menu_item("复制路径").icon(I::Copy).clicked() {
+            ui.copy_text(tree.path.display());
+        }
+        if tree.main {
+            return;
+        }
+        if tree.prunable {
+            if ui.menu_item("清理失效工作树…").icon(I::Trash).clicked() {
+                ui.open_dialog("prune-worktrees");
+            }
+            return;
+        }
+        let (label, icon) = match tree.locked {
+            true => ("解锁工作树", I::Unlock),
+            false => ("锁定工作树", I::Lock),
+        };
+        if ui.menu_item(label).icon(icon).clicked() {
+            *job = Some(Job::Write(Action::SetWorktreeLock(tree.clone())));
+        }
+        ui.menu_separator();
+        if ui
+            .menu_item("移除工作树…")
+            .icon(I::Trash)
+            .danger()
+            .disabled(current || tree.locked)
+            .clicked()
+        {
+            *job = Some(Job::InspectWorktree(tree.clone()));
+        }
+    });
+}
+
 pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
     let palette = colors(ui);
     ui.column().fill().bg(palette.panel).children(|ui| {
@@ -610,16 +702,21 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
             (I::Tag, "标签"),
             (I::Cloud, "远程"),
             (I::Archive, "贮藏"),
+            (I::ListTree, "工作树"),
             (I::Folders, "子模块"),
         ];
         // Keep row mapping fixed for the current frame even when a click
         // collapses a group. CPUI measures the 32px headers as they enter view.
         let modules = &s.repo.submodules;
-        let lengths: [usize; 5] = std::array::from_fn(|i| {
+        let trees = &s.repo.worktrees;
+        let lengths: [usize; 6] = std::array::from_fn(|i| {
             if !s.open[i] {
                 return 1;
             }
-            if i == s.groups.len() {
+            if i == 4 {
+                return 1 + trees.len() + usize::from(s.repo.worktree_error.is_some());
+            }
+            if i == 5 {
                 return 1 + usize::from(!modules.is_empty() || s.repo.submodule_error.is_some());
             }
             1 + s.groups[i].len()
@@ -627,6 +724,7 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
         let mut next = None;
         let mut checkout = None;
         let mut module_click = None;
+        let mut job = None;
         ui.column().fill().pt(6).children(|ui| {
             ui.list(lengths.iter().sum())
                 .estimated_row_height(27)
@@ -638,7 +736,11 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
                         k += 1;
                     }
                     if row == 0 {
-                        let count = s.groups.get(k).map_or(modules.len(), Vec::len);
+                        let count = match k {
+                            4 => trees.len(),
+                            5 => modules.len(),
+                            _ => s.groups[k].len(),
+                        };
                         let (icon, title) = headers[k];
                         let (_, toggle) = ui
                             .row()
@@ -658,13 +760,62 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
                                 ui.text(title).font_semibold();
                                 ui.spacer();
                                 ui.text(count).text_size(12).text_color(palette.muted);
+                                if k == 4
+                                    && ui
+                                        .button("")
+                                        .icon(I::Plus)
+                                        .small()
+                                        .ghost()
+                                        .aria_label("创建工作树")
+                                        .tooltip("创建工作树")
+                                        .disabled(s.repo.worktree_error.is_some())
+                                        .clicked()
+                                {
+                                    s.forms.open_worktree(ui, &s.repo, None, None);
+                                }
                             });
+                        if k == 4 {
+                            ui.context_menu(&toggle).children(|ui| {
+                                if ui
+                                    .menu_item("创建工作树…")
+                                    .icon(I::Plus)
+                                    .disabled(s.repo.worktree_error.is_some())
+                                    .clicked()
+                                {
+                                    s.forms.open_worktree(ui, &s.repo, None, None);
+                                }
+                                if ui
+                                    .menu_item("清理失效工作树…")
+                                    .icon(I::Trash)
+                                    .disabled(!trees.iter().any(|t| t.prunable))
+                                    .clicked()
+                                {
+                                    ui.open_dialog("prune-worktrees");
+                                }
+                            });
+                        }
                         if toggle.clicked() {
                             s.open[k] = !s.open[k];
                         }
                         return;
                     }
-                    if k == s.groups.len() {
+                    if k == 4 {
+                        if let Some(error) = &s.repo.worktree_error {
+                            ui.text(error).w_fill().text_color(palette.red);
+                            return;
+                        }
+                        let tree = &trees[row - 1];
+                        ui.key(&tree.path, |ui| {
+                            worktree_row(
+                                ui,
+                                tree,
+                                library::same_path(&s.repo.root, &tree.path),
+                                &mut job,
+                            );
+                        });
+                        return;
+                    }
+                    if k == 5 {
                         ui.column().w_fill().pl(24).pr(8).children(|ui| {
                             if let Some(error) = &s.repo.submodule_error {
                                 ui.text(error).w_fill().text_color(palette.red);
@@ -679,6 +830,9 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
                     let r = &s.repo.refs[s.groups[k][row - 1]];
                     ui.key(&r.key, |ui| {
                         let head = r.is_current_branch(s.repo.current());
+                        let occupied = (k == 0 && !head)
+                            .then(|| s.repo.branch_worktree(&r.name))
+                            .flatten();
                         let active =
                             !s.search.open && s.repo.scope.reference.as_ref() == Some(&r.key);
                         let (_, entry) = ui
@@ -705,6 +859,12 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
                                     } else {
                                         palette.ink
                                     });
+                                if let Some(tree) = occupied {
+                                    ui.icon(I::ListTree)
+                                        .size(14)
+                                        .text_color(palette.muted)
+                                        .tooltip(tree.path.display());
+                                }
                             });
                         ui.context_menu(&entry).children(|ui| {
                             if k == 2 {
@@ -760,8 +920,27 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
                             if ui.menu_item("查看历史").icon(I::History).clicked() {
                                 next = Some(r.key.clone());
                             }
+                            if let Some(tree) = occupied
+                                && !tree.prunable
+                            {
+                                if ui.menu_item("打开所在工作树").icon(I::ListTree).clicked()
+                                {
+                                    job = Some(Job::OpenWorktree(tree.path.clone()));
+                                }
+                                worktree_tools(ui, tree, &mut job);
+                            }
+                            if matches!(k, 0 | 2)
+                                && ui
+                                    .menu_item("创建工作树…")
+                                    .icon(I::FolderPlus)
+                                    .disabled(s.repo.worktree_error.is_some())
+                                    .clicked()
+                            {
+                                s.forms.open_worktree(ui, &s.repo, Some(r), None);
+                            }
                             if k == 0
                                 && !head
+                                && occupied.is_none()
                                 && ui.menu_item("切换到此分支…").icon(I::GitBranch).clicked()
                             {
                                 s.forms.open_branch(ui, None, Some(&r.name));
@@ -789,7 +968,9 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
                         });
                         if entry.double_clicked() && matches!(k, 0 | 2) {
                             checkout = Some(r.clone());
-                        } else if entry.clicked() {
+                            return;
+                        }
+                        if entry.clicked() {
                             next = Some(r.key.clone());
                         }
                     });
@@ -802,9 +983,37 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
             s.selected_module = Some(path);
             return;
         }
+        if let Some(job) = job {
+            s.request(job);
+            return;
+        }
         if let Some(reference) = checkout {
+            let local = match reference.group {
+                0 => Some(&reference),
+                _ => {
+                    let mut tracking = s
+                        .repo
+                        .refs
+                        .iter()
+                        .filter(|r| r.group == 0 && r.upstream == reference.key);
+                    tracking.next().filter(|_| tracking.next().is_none())
+                }
+            };
+            if let Some(tree) = local
+                .filter(|r| !r.is_current_branch(s.repo.current()))
+                .and_then(|r| s.repo.branch_worktree(&r.name))
+            {
+                if tree.prunable {
+                    ui.open_dialog("prune-worktrees");
+                    return;
+                }
+                s.request(Job::OpenWorktree(tree.path.clone()));
+                return;
+            }
             s.request(Job::Write(Action::Checkout(reference)));
-        } else if let Some(key) = next {
+            return;
+        }
+        if let Some(key) = next {
             s.scope_ref(Some(key));
         }
     });

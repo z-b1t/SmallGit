@@ -905,6 +905,14 @@ pub(super) fn show(ui: &mut Ui<'_>, s: &mut State, columns: &mut Columns) {
                 {
                     s.forms.open_branch(ui, Some(&c.oid), None);
                 }
+                if ui
+                    .menu_item("从此提交创建工作树…")
+                    .icon(I::ListTree)
+                    .disabled(s.repo.worktree_error.is_some())
+                    .clicked()
+                {
+                    s.forms.open_worktree(ui, &s.repo, None, Some(&c.oid));
+                }
                 ui.menu_separator();
                 if ui.menu_item("复制完整提交 ID").icon(I::Copy).clicked() {
                     ui.copy_text(&c.oid);

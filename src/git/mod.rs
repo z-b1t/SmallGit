@@ -11,6 +11,7 @@ mod patch;
 mod process;
 mod repository;
 mod status;
+mod worktree;
 
 use crate::graph;
 pub use crate::settings::{MergeMode, PullMode};
@@ -26,6 +27,7 @@ pub use process::{Git, Result};
 pub use repository::{RemoteEdit, RepositoryConfig, Submodule};
 pub use status::{File, Head, Status, StatusSummary};
 use std::{collections::HashMap, path::PathBuf};
+pub use worktree::{Worktree, WorktreeRemoval, WorktreeStart, same_path};
 
 pub const PAGE: usize = 200;
 pub const PRELOAD_FULL: &str = "预加载已达到缓存上限";
@@ -262,6 +264,8 @@ pub struct Repo {
     pub root: PathBuf,
     pub status: std::sync::Arc<Status>,
     pub refs: Vec<Reference>,
+    pub worktrees: Vec<Worktree>,
+    pub worktree_error: Option<String>,
     pub submodules: Vec<Submodule>,
     pub submodule_error: Option<String>,
     pub remotes: Vec<String>,
@@ -294,6 +298,27 @@ pub struct HistoryPage {
     pub append: bool,
 }
 impl Repo {
+    pub fn main_root(&self) -> &std::path::Path {
+        self.worktrees
+            .iter()
+            .find(|tree| tree.main)
+            .map_or(&self.root, |tree| &tree.path)
+    }
+
+    pub fn branch_worktree(&self, branch: &str) -> Option<&Worktree> {
+        self.worktrees
+            .iter()
+            .find(|tree| tree.branch.as_deref() == Some(branch))
+    }
+
+    pub fn available_branches(&self) -> impl Iterator<Item = &Reference> {
+        self.refs.iter().filter(|r| {
+            r.group == 0
+                && !r.is_current_branch(self.current())
+                && self.branch_worktree(&r.name).is_none()
+        })
+    }
+
     pub fn remote_branch<'a>(&'a self, target: &'a Reference) -> Option<(&'a RemoteUrl, &'a str)> {
         network::remote_branch(&self.urls, target)
     }
@@ -518,7 +543,7 @@ impl Git {
         };
         let resolved = (!self.root.join(".git").is_dir()).then(root).transpose()?;
         let git = resolved.as_ref().unwrap_or(self);
-        let (repo, status, refs, urls, author, modules) = std::thread::scope(|threads| {
+        let (repo, status, refs, urls, author, modules, trees) = std::thread::scope(|threads| {
             let status = threads.spawn(|| match status {
                 Some(status) => Ok(status),
                 None => git.status_with_budget(budget),
@@ -526,6 +551,7 @@ impl Git {
             let refs = threads.spawn(|| git.refs());
             let urls = threads.spawn(|| git.remote_urls());
             let modules = threads.spawn(|| git.submodules());
+            let trees = threads.spawn(|| git.worktrees());
             let repo = match &resolved {
                 Some(r) => r.clone(),
                 None if previous.is_some() => self.clone(),
@@ -543,6 +569,7 @@ impl Git {
                 urls.join().map_err(|_| "读取远程仓库失败")??,
                 author,
                 modules.join().map_err(|_| "读取子模块失败")?,
+                trees.join().map_err(|_| "读取工作树失败")?,
             ))
         })?;
         let mut scope = select(&repo.root);
@@ -557,6 +584,10 @@ impl Git {
             Ok(modules) => (modules, None),
             Err(error) => (Vec::new(), Some(error)),
         };
+        let (worktrees, worktree_error) = match trees {
+            Ok(trees) => (trees, None),
+            Err(error) => (Vec::new(), Some(error)),
+        };
         // A shallow boundary or object replacement can change history without moving HEAD.
         let dir = repo.root.join(".git");
         let cache_history =
@@ -568,6 +599,8 @@ impl Git {
             root: repo.root.clone(),
             status: status.into(),
             refs,
+            worktrees,
+            worktree_error,
             submodules,
             submodule_error,
             remotes: urls.iter().map(|url| url.name.clone()).collect(),

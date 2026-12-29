@@ -169,6 +169,9 @@ impl App for Desktop {
             "open-path",
             "error",
             "branch",
+            "worktree",
+            "remove-worktree",
+            "prune-worktrees",
             "network",
             "repository",
             "recover-index",
@@ -342,9 +345,9 @@ impl App for Desktop {
                 }
             }
         });
-        s.dispatch(ui, &self.tabs);
+        s.dispatch(ui, &mut self.tabs);
         chrome::footer(ui, s);
-        dialogs::show(ui, s);
+        dialogs::show(ui, s, &self.tabs);
         self.preferences.show(ui, s, &mut self.tabs);
         self.tabs.finish(ui, s);
         self.tabs.finish_workspace(ui, s);
@@ -356,7 +359,7 @@ impl App for Desktop {
             modal || ui.is_dialog_open("settings"),
         );
         // A dialog can enqueue a write after the footer has been drawn.
-        s.dispatch(ui, &self.tabs);
+        s.dispatch(ui, &mut self.tabs);
         if !ui.is_dialog_open("error") {
             chrome::progress(ui, s);
         }

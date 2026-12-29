@@ -29,16 +29,18 @@ pub enum Leave {
     Exit,
 }
 pub enum Job {
-    External(external::Open),
+    External(external::Open, PathBuf),
     Restore(PathBuf, Option<PathBuf>),
     Publish(git::Head, Action, Option<String>),
     Load(PathBuf, Scope, Focus),
+    OpenWorktree(PathBuf),
     Refresh(Box<git::HistoryQuery>, Focus, Option<Box<git::Status>>),
     Tab(Box<tabs::TabLoad>),
     History(Box<git::HistoryQuery>, Focus),
     Search(git::Search, usize),
     Clone(String, PathBuf),
     Inspect(File),
+    InspectWorktree(git::Worktree),
     InspectConflict(Arc<git::Status>, String, git::ConflictOp),
     SaveConflict(Box<git::ConflictPreview>, bool),
     InspectBatch(Arc<git::Status>, Vec<File>, bool),
@@ -53,14 +55,16 @@ impl Job {
     fn load_focus(&self) -> Option<Focus> {
         match self {
             Self::Load(_, _, focus) => Some(*focus),
-            Self::Restore(_, Some(_)) => Some(Focus::New),
+            Self::Restore(_, Some(_)) | Self::OpenWorktree(_) => Some(Focus::New),
             _ => None,
         }
     }
 
     fn label(&self) -> &'static str {
         match self {
-            Self::External(_) => "打开外部工具",
+            Self::External(..) => "打开外部工具",
+            Self::OpenWorktree(_) => "打开工作树",
+            Self::InspectWorktree(_) => "检查工作树",
             Self::Restore(..) | Self::Load(_, _, Focus::Restore) => "恢复仓库标签",
             Self::Tab(..) => "切换仓库",
             Self::Publish(..) => "推送本次提交",
@@ -91,7 +95,9 @@ impl Job {
     fn loading(&self) -> bool {
         matches!(
             self,
-            Self::External(_)
+            Self::External(..)
+                | Self::OpenWorktree(_)
+                | Self::InspectWorktree(_)
                 | Self::Restore(..)
                 | Self::Tab(..)
                 | Self::Load(
@@ -131,6 +137,7 @@ enum Outcome {
     History(Box<git::HistoryPage>, Focus),
     Search(git::SearchPage, usize),
     Confirm(git::DiscardPlan),
+    WorktreeRemoval(git::WorktreeRemoval),
     Conflict(Box<git::ConflictPlan>),
     Preview(git::Result<(Box<ConflictEditor>, Patch)>),
     Saved(Box<git::ConflictPreview>),
@@ -233,7 +240,7 @@ pub struct State {
     pub find: history::Find,
     pub history_rows: Vec<usize>,
     pub jump: bool,
-    pub open: [bool; 5],
+    pub open: [bool; 6],
     pub selected_module: Option<String>,
     pub groups: [Vec<usize>; 4],
     pub max_column: usize,
@@ -275,7 +282,7 @@ impl Default for State {
             find: Default::default(),
             history_rows: Vec::new(),
             jump: false,
-            open: [true, true, true, false, true],
+            open: [true, true, true, false, true, true],
             selected_module: None,
             groups: Default::default(),
             max_column: 0,
@@ -479,6 +486,7 @@ impl State {
                 Job::SaveConflict(..)
                     | Job::Repository
                     | Job::Inspect(_)
+                    | Job::InspectWorktree(_)
                     | Job::InspectBatch(..)
                     | Job::DiscardDiff(_)
             )
@@ -878,6 +886,7 @@ impl State {
         if matches!(
             result,
             Ok(Outcome::ToolStarted
+                | Outcome::WorktreeRemoval(_)
                 | Outcome::Repository(_)
                 | Outcome::DiscardDiff(_)
                 | Outcome::Conflict(_))
@@ -942,6 +951,10 @@ impl State {
             Ok(Outcome::Confirm(plan)) => {
                 self.forms.discard = Some(plan);
                 ui.open_dialog("discard");
+            }
+            Ok(Outcome::WorktreeRemoval(plan)) => {
+                self.forms.removal = Some(plan);
+                ui.open_dialog("remove-worktree");
             }
             Ok(Outcome::Conflict(plan)) => {
                 self.forms.conflict = Some(plan);
@@ -1088,7 +1101,18 @@ impl State {
                 self.reload(Focus::Work, status);
             }
             Ok(Outcome::Changed(action)) => {
-                match action {
+                match &action {
+                    Action::AddWorktree { path, .. } if self.forms.worktree.open => {
+                        ui.toast("创建工作树成功").success();
+                        self.request(Job::OpenWorktree(path.clone()));
+                        return;
+                    }
+                    Action::RemoveWorktree(plan) => tabs.forget_worktree(self, &plan.tree.path),
+                    Action::PruneWorktrees(trees) => {
+                        for tree in trees {
+                            tabs.forget_worktree(self, &tree.path);
+                        }
+                    }
                     Action::Commit { .. } => {
                         self.draft.clone_from(&self.settings.template);
                         self.editor.reset_options();
@@ -1099,6 +1123,16 @@ impl State {
                     _ => {}
                 }
                 self.notice = format!("{}成功", action.label());
+                if matches!(
+                    action,
+                    Action::AddWorktree { .. }
+                        | Action::RemoveWorktree(_)
+                        | Action::SetWorktreeLock(_)
+                        | Action::PruneWorktrees(_)
+                ) {
+                    self.refresh();
+                    return;
+                }
                 let scope = if matches!(
                     action,
                     Action::Switch { .. }
@@ -1131,7 +1165,7 @@ impl State {
             }
         }
     }
-    pub fn dispatch(&mut self, ui: &mut Ui<'_>, tabs: &Tabs) {
+    pub fn dispatch(&mut self, ui: &mut Ui<'_>, tabs: &mut Tabs) {
         if self.running.is_some() {
             return;
         }
@@ -1140,6 +1174,13 @@ impl State {
         };
         if let Job::Tab(load) = job {
             self.adopt_tab(TabTask::start(*load, ui, self.settings.clone()));
+            return;
+        }
+        if let Job::OpenWorktree(path) = &job
+            && let Some(i) = tabs.index_of(self, path)
+        {
+            tabs.next = Some(i);
+            ui.request_repaint();
             return;
         }
         let (send, receive) = mpsc::channel();
@@ -1152,7 +1193,7 @@ impl State {
             _ => ui.elapsed(),
         };
         let path = match &job {
-            Job::Load(path, ..) => path.clone(),
+            Job::Load(path, ..) | Job::External(_, path) | Job::OpenWorktree(path) => path.clone(),
             _ => self.repo.root.clone(),
         };
         let scopes = matches!(job, Job::Load(_, _, Focus::New)).then(|| tabs.scopes(self));
@@ -1183,7 +1224,7 @@ impl State {
         let wake = ui.waker();
         thread::spawn(move || {
             let result = match job {
-                Job::External(tool) => tool.launch(&git).map(|()| Outcome::ToolStarted),
+                Job::External(tool, _) => tool.launch(&git).map(|()| Outcome::ToolStarted),
                 Job::Restore(file, path) => {
                     let groups = tabs::Workspaces::load(&file);
                     let opened = path.map(|p| {
@@ -1202,6 +1243,9 @@ impl State {
                     .clone_into(&url, &path)
                     .map(|r| Outcome::Loaded(Box::new(r), Focus::New)),
                 Job::Inspect(f) => git.prepare_discard(&f).map(Outcome::Confirm),
+                Job::InspectWorktree(tree) => git
+                    .prepare_worktree_removal(&tree)
+                    .map(Outcome::WorktreeRemoval),
                 Job::SaveConflict(mut preview, stage) => {
                     git.save_conflict(&mut preview, stage).and_then(|()| {
                         if stage {
@@ -1231,6 +1275,12 @@ impl State {
                     }
                     _ => Ok(Outcome::Unavailable),
                 },
+                Job::OpenWorktree(path) => git.load(git.settings.scope()).and_then(|repo| {
+                    if !library::same_path(&path, &repo.root) {
+                        return Err("工作树目录已变化，请刷新后重新打开。".into());
+                    }
+                    Ok(Outcome::Loaded(Box::new(repo), Focus::New))
+                }),
                 Job::Load(_, scope, focus) => git
                     .load_with_scope(|root| {
                         scopes

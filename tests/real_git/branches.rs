@@ -66,6 +66,129 @@ fn branches_merge_history_and_stale_guard() {
 }
 
 #[test]
+fn worktrees_create_lock_remove_and_prune() {
+    let tmp = Fixture::new();
+    let g = tmp.repo();
+    change(&g, ".gitignore", "*.local\n");
+    let head = g.status().unwrap().head;
+    let path = tmp.0.join("并行 开发");
+    write(&g, "pending", "keep");
+    act(
+        &g,
+        Action::AddWorktree {
+            path: path.clone(),
+            start: WorktreeStart::New {
+                branch: "feature/ui".into(),
+                revision: head.oid.clone(),
+            },
+        },
+    );
+    let linked = Git::new(path.clone());
+    let data = linked.load(Scope::default()).unwrap();
+    assert_eq!(data.worktrees.len(), 2);
+    assert!(data.worktrees[0].main);
+    let tree = data.branch_worktree("feature/ui").unwrap();
+    assert_eq!(tree.path, path);
+    assert_eq!(tree.oid, head.oid);
+    assert!(!linked.root.join("pending").exists());
+    assert!(linked.prepare_worktree_removal(tree).is_err());
+    assert!(linked.prepare_worktree_removal(&data.worktrees[0]).is_err());
+    act(&g, Action::SetWorktreeLock(tree.clone()));
+    assert!(g.prepare_worktree_removal(tree).is_err());
+    let locked = g.worktrees().unwrap().remove(1);
+    assert!(locked.locked);
+    assert!(g.prepare_worktree_removal(&locked).is_err());
+    act(&g, Action::SetWorktreeLock(locked));
+    let plan = g.prepare_worktree_removal(tree).unwrap();
+    write(&linked, "notes.local", "private");
+    assert!(g.execute(&head, &Action::RemoveWorktree(plan)).is_err());
+    assert_eq!(
+        g.prepare_worktree_removal(tree).unwrap().ignored,
+        ["notes.local"]
+    );
+    write(&linked, "pending", "pending");
+    assert!(g.prepare_worktree_removal(tree).is_err());
+    stage(&linked, true);
+    assert!(g.prepare_worktree_removal(tree).is_err());
+    linked.read(&["reset", "--hard"]).unwrap();
+    fs::remove_file(path.join("notes.local")).unwrap();
+    act(
+        &g,
+        Action::RemoveWorktree(g.prepare_worktree_removal(tree).unwrap()),
+    );
+    assert!(!path.exists());
+    let branch = reference(&g, "refs/heads/feature/ui");
+    act(
+        &g,
+        Action::AddWorktree {
+            path: path.clone(),
+            start: WorktreeStart::Existing(branch.clone()),
+        },
+    );
+    assert_eq!(linked.status().unwrap().head.branch, "feature/ui");
+    assert!(
+        g.execute(
+            &head,
+            &Action::AddWorktree {
+                path: tmp.0.join("occupied"),
+                start: WorktreeStart::Existing(branch),
+            }
+        )
+        .is_err()
+    );
+    fs::remove_dir_all(&path).unwrap();
+    let missing = g.worktrees().unwrap().remove(1);
+    assert!(missing.prunable);
+    act(&g, Action::PruneWorktrees(vec![missing]));
+    assert_eq!(g.worktrees().unwrap().len(), 1);
+    assert_eq!(g.status().unwrap().head, head);
+    assert_eq!(fs::read_to_string(g.root.join("pending")).unwrap(), "keep");
+}
+
+#[test]
+fn worktrees_track_remote_and_detach_at_commit() {
+    let tmp = Fixture::new();
+    let g = tmp.repo();
+    change(&g, "file", "base");
+    let oid = g.status().unwrap().head.oid;
+    g.read(&["remote", "add", "origin", "."]).unwrap();
+    g.read(&["update-ref", "refs/remotes/origin/topic", &oid])
+        .unwrap();
+    let path = tmp.0.join("tracking");
+    act(
+        &g,
+        Action::AddWorktree {
+            path: path.clone(),
+            start: WorktreeStart::New {
+                branch: "my/topic".into(),
+                revision: "refs/remotes/origin/topic".into(),
+            },
+        },
+    );
+    assert_eq!(
+        reference(&g, "refs/heads/my/topic").upstream,
+        "refs/remotes/origin/topic"
+    );
+    change(&g, "file", "next");
+    act(
+        &g,
+        Action::AddWorktree {
+            path: tmp.0.join("detached"),
+            start: WorktreeStart::Detached(oid.clone()),
+        },
+    );
+    let trees = g.worktrees().unwrap();
+    let detached = trees.iter().find(|t| t.branch.is_none()).unwrap();
+    assert_eq!(detached.oid, oid);
+    let other = Git::new(path);
+    act(
+        &other,
+        Action::RemoveWorktree(other.prepare_worktree_removal(detached).unwrap()),
+    );
+    assert!(!detached.path.exists());
+}
+
+#[test]
 fn detached_worktree_and_conflict_are_separate() {
     let tmp = Fixture::new();
     let g = tmp.repo();

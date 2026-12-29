@@ -15,14 +15,7 @@ use std::{
 pub const WIDTH: f32 = 354.;
 const DOCK_MIN: f32 = WIDTH + 910.;
 
-pub fn same_path(a: &Path, b: &Path) -> bool {
-    a == b
-        || (cfg!(windows)
-            && a.components().count() == b.components().count()
-            && a.components()
-                .zip(b.components())
-                .all(|(x, y)| x.as_os_str().eq_ignore_ascii_case(y.as_os_str())))
-}
+pub use git::same_path;
 
 use git::StatusSummary as Summary;
 
@@ -265,6 +258,20 @@ impl Library {
             self.save();
         }
         self.update(repo);
+    }
+    pub fn forget(&mut self, path: &Path) {
+        if let Some(i) = self.entries.iter().position(|e| same_path(&e.root, path)) {
+            self.remove(i);
+        }
+    }
+    fn remove(&mut self, i: usize) {
+        let removed = self.entries.remove(i);
+        if let Some(scan) = &mut self.scan {
+            scan.pending.remove(&removed.root);
+        }
+        self.sorted.clear();
+        self.filter = None;
+        self.save();
     }
     pub fn update(&mut self, repo: &Repo) {
         if let Some(e) = self
@@ -598,13 +605,7 @@ impl Library {
         });
         self.summaries(ui, &current.repo.root, &visible, &current.settings);
         if let Some(i) = remove {
-            let removed = self.entries.remove(i);
-            if let Some(scan) = &mut self.scan {
-                scan.pending.remove(&removed.root);
-            }
-            self.sorted.clear();
-            self.filter = None;
-            self.save();
+            self.remove(i);
         }
         if open.is_some() && !docked {
             self.hide();

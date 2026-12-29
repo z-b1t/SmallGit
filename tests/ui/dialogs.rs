@@ -70,6 +70,7 @@ fn remote_menu_uses_clicked_row_and_requires_pull_confirmation() {
             "删除 team/feature/ui",
             "创建拉取请求...",
             "查看历史",
+            "创建工作树…",
             "合并到当前分支…",
             "复制名称",
             "复制提交 ID",
@@ -112,6 +113,54 @@ fn remote_menu_uses_clicked_row_and_requires_pull_confirmation() {
             .iter()
             .any(|(_, n)| n.label() == Some("与当前对比"))
     );
+}
+
+#[test]
+fn worktree_from_local_branch_and_historical_commit() {
+    let (tmp, g) = fixture();
+    g.read(&["commit", "--allow-empty", "-qm", "初始提交"])
+        .unwrap();
+    let first = g.status().unwrap().head.oid;
+    g.read(&["branch", "topic"]).unwrap();
+    g.read(&["commit", "--allow-empty", "-qm", "新提交"])
+        .unwrap();
+    let mut w = open(&g, 1200., 760.);
+    branch_menu(&mut w, "topic");
+    w.click_control(Role::MenuItem, "创建工作树…");
+    w.click_control(Role::Button, "创建");
+    assert_eq!(w.app.state.repo.root, tmp.0.join("TapTap-topic"));
+    assert_eq!(w.app.state.repo.current().branch, "topic");
+    w.click(230., 45.);
+    let commit = w.control_rect(Role::Label, "初始提交", 0);
+    w.context(commit.x0 as f32 + 5., commit.y0 as f32 + 5.);
+    w.click_control(Role::MenuItem, "从此提交创建工作树…");
+    w.click_control(Role::RadioButton, "分离 HEAD");
+    w.click_control(Role::Button, "创建");
+    assert_eq!(w.app.state.repo.current().oid, first);
+    assert!(w.app.state.repo.current().branch.is_empty());
+    assert_eq!(w.app.state.repo.worktrees.len(), 3);
+}
+
+#[test]
+fn remote_worktree_tracks_the_selected_branch_without_switching_the_original() {
+    let (tmp, g, _, mut w) = remote_window();
+    branch_menu(&mut w, "team/feature/ui");
+    w.click_control(Role::MenuItem, "创建工作树…");
+    w.settle();
+    w.click_control(Role::CheckBox, "创建后自动打开");
+    w.click_control(Role::Button, "创建");
+    assert_eq!(w.app.state.repo.root, g.root);
+    assert_eq!(w.app.state.repo.current().branch, "main");
+    let path = tmp.0.join("TapTap-feature-ui");
+    let tree = w.app.state.repo.branch_worktree("feature/ui").unwrap();
+    assert_eq!(tree.path, path);
+    assert_eq!(
+        Git::new(path.clone()).status().unwrap().upstream,
+        "team/feature/ui"
+    );
+    branch_menu(&mut w, "feature/ui");
+    w.click_control(Role::MenuItem, "打开所在工作树");
+    assert_eq!(w.app.state.repo.root, path);
 }
 
 #[test]
