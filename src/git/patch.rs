@@ -192,6 +192,28 @@ impl Patch {
 }
 
 impl Git {
+    pub fn conflict_diff(&self, path: &str, both_sides: bool) -> Result<Patch> {
+        let context = format!("--unified={}", self.settings.context);
+        let side = match both_sides {
+            true => "--ours",
+            false => "--base",
+        };
+        let mut args = vec![
+            "diff",
+            side,
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-relative",
+            &context,
+        ];
+        if self.settings.ignore_space {
+            args.push("--ignore-all-space");
+        }
+        args.extend(["--", path]);
+        Ok(Patch::parse(&self.run(&args, None, PATCH_LIMIT, false)?))
+    }
+
     pub fn patch(&self, src: &Source, file: &File) -> Result<Patch> {
         if file.code == 'U' {
             return Ok(Patch::note(

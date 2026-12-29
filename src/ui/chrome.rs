@@ -33,6 +33,7 @@ fn ensure_taskbar_icon(ui: &mut Ui<'_>) {
 
 #[cfg(windows)]
 fn window_controls(ui: &mut Ui<'_>) {
+    let palette = colors(ui);
     ensure_taskbar_icon(ui);
     let maximized = ui.window_maximized();
     let (label, icon) = if maximized {
@@ -42,7 +43,7 @@ fn window_controls(ui: &mut Ui<'_>) {
     };
     let mut caption = ui.theme();
     caption.foreground = WHITE;
-    caption.muted = HEADER.mix(WHITE, 0.16);
+    caption.muted = palette.header.mix(WHITE, 0.16);
     caption.control_height = MENU_HEIGHT as f32;
     caption.radius = 0.;
     caption.spacing = 0.;
@@ -103,6 +104,7 @@ enum Tool {
     Terminal,
     Work,
     History,
+    Search,
     About,
     Close,
     Copy,
@@ -140,13 +142,11 @@ fn run(ui: &mut Ui<'_>, s: &mut State, tool: Tool) {
         Tool::Close => s.close_tab = true,
         Tool::Copy => ui.copy_text(s.repo.root.display()),
         Tool::Work | Tool::Commit => {
-            s.files_only = true;
-            if s.commit.is_some() {
-                s.select(None);
-            }
+            s.show_files();
             s.editor.focus = matches!(tool, Tool::Commit);
         }
-        Tool::History => s.files_only = false,
+        Tool::History => s.show_history(),
+        Tool::Search => s.show_search(),
         Tool::Branch => s.forms.open_branch(ui, None, None),
         Tool::Remote(kind) => dialogs::open_network(ui, s, kind),
         Tool::Refresh => s.refresh(),
@@ -163,7 +163,7 @@ fn menu(ui: &mut Ui<'_>, s: &mut State, title: &str, items: &[(&str, Tool)]) {
         .px(9)
         .h(26)
         .rounded(3)
-        .hover(|r| r.bg(BLUE))
+        .hover(|r| r.bg(colors::LIGHT.blue))
         .children_with_response(|ui| {
             ui.text(title).text_color(WHITE);
         });
@@ -184,7 +184,8 @@ fn menu(ui: &mut Ui<'_>, s: &mut State, title: &str, items: &[(&str, Tool)]) {
 }
 
 pub fn menu_bar(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
-    let bar = ui.row().h(MENU_HEIGHT).w_fill().gap(0).bg(HEADER);
+    let palette = colors(ui);
+    let bar = ui.row().h(MENU_HEIGHT).w_fill().gap(0).bg(palette.header);
     #[cfg(windows)]
     let bar = bar.drag_window();
     bar.children(|ui| {
@@ -216,6 +217,7 @@ fn menus(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
             &[
                 (&format!("文件状态   {}", Shortcut::command('1')), Work),
                 (&format!("提交历史   {}", Shortcut::command('2')), History),
+                (&format!("搜索   {}", Shortcut::command('3')), Search),
                 (&format!("刷新   {REFRESH_KEY}"), Refresh),
             ],
         );
@@ -255,7 +257,7 @@ fn menus(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
             .h(26)
             .gap(5)
             .rounded(3)
-            .hover(|r| r.bg(BLUE))
+            .hover(|r| r.bg(colors::LIGHT.blue))
             .children_with_response(|ui| {
                 ui.icon(I::Settings).size(15).text_color(WHITE);
                 ui.text("设置").text_color(WHITE);
@@ -277,17 +279,15 @@ fn menus(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
 }
 
 pub fn toolbar(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
+    let palette = colors(ui);
     use Network::*;
     use Tool::*;
 
-    if !s.ready() {
-        return;
-    }
     tabs.strip(ui, s);
-    if s.restoring() || s.suspended() {
+    if !s.ready() || s.restoring() || s.suspended() {
         return;
     }
-    let toolbar = ui.row().h(TOOLBAR_HEIGHT).px(10).w_fill().bg(PANEL);
+    let toolbar = ui.row().h(TOOLBAR_HEIGHT).px(10).w_fill().bg(palette.panel);
     toolbar.disabled(s.locked()).children(|ui| {
         let tools = [
             (I::Commit, "提交", Commit),
@@ -315,7 +315,12 @@ pub fn toolbar(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
                 ui.spacer();
             }
             if matches!(tool, Remote(Pull) | Branch) {
-                ui.column().w(1).h(32).mx(7).bg(LINE).children(|_| {});
+                ui.column()
+                    .w(1)
+                    .h(32)
+                    .mx(7)
+                    .bg(palette.line)
+                    .children(|_| {});
             }
             let (_, btn) = ui
                 .column()
@@ -324,40 +329,36 @@ pub fn toolbar(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
                 .gap(3)
                 .center()
                 .rounded(4)
-                .hover(|r| r.bg(HOVER))
+                .hover(|r| r.bg(palette.hover))
                 .children_with_response(|ui| {
                     let (count, badge, glyph) = match tool {
-                        Commit => (
+                        Commit if s.repo.status.has_changes() => (
                             s.repo.status.work.len() + s.repo.status.staged.len(),
-                            HEADER,
+                            palette.header,
                             I::PlusCircle,
                         ),
                         Remote(Pull) => (s.repo.status.behind, Color::hex(0xd62839), icon),
-                        _ => (0, HEADER, icon),
+                        _ => (0, palette.header, icon),
                     };
+                    ui.icon(glyph).size(21).text_color(palette.blue);
                     if count != 0 {
-                        ui.row().h(21).gap(2).children(|ui| {
-                            ui.icon(glyph).size(19).text_color(BLUE);
-                            ui.row()
-                                .h(15)
-                                .px(4)
-                                .self_start()
-                                .rounded(8)
-                                .bg(badge)
-                                .center()
-                                .children(|ui| {
-                                    ui.text(if count > 99 && matches!(tool, Commit) {
-                                        "99+".into()
-                                    } else {
-                                        count.to_string()
-                                    })
-                                    .text_size(10)
-                                    .text_color(WHITE)
-                                    .font_bold();
-                                });
-                        });
-                    } else {
-                        ui.icon(icon).size(21).text_color(BLUE);
+                        let label = match tool {
+                            Commit if count > 99 => "99+".into(),
+                            _ => count.to_string(),
+                        };
+                        ui.row()
+                            .absolute()
+                            .left(width * 0.5 + 9.)
+                            .top(3)
+                            .min_w(15)
+                            .h(15)
+                            .px(3)
+                            .rounded(8)
+                            .bg(badge)
+                            .center()
+                            .children(|ui| {
+                                ui.text(label).text_size(10).text_color(WHITE).font_bold();
+                            });
                     }
                     ui.text(name).text_size(12);
                 });
@@ -368,7 +369,7 @@ pub fn toolbar(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
     });
     rule(ui);
     if s.repo.current().rebasing {
-        ui.row().h(36).disabled(s.locked()).px(12).gap(10).w_fill().bg(Color::hex(0xfff5dd)).children(|ui|{
+        ui.row().h(36).disabled(s.locked()).px(12).gap(10).w_fill().bg(palette.shade(0xfff5dd, 0x473820)).children(|ui|{
             ui.icon(I::GitBranch).size(16);
             ui.text("变基进行中。解决冲突并暂存后，在终端运行 git rebase --continue，或用 git rebase --abort 中止。")
                 .w_fill().truncate().selectable();
@@ -386,11 +387,11 @@ pub fn toolbar(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
             .px(12)
             .gap(10)
             .w_fill()
-            .bg(Color::hex(0xfff5dd))
+            .bg(palette.shade(0xfff5dd, 0x473820))
             .children(|ui| {
                 ui.icon(I::GitMerge).size(16);
                 ui.text(if s.repo.status.conflicts > 0 {
-                    "正在合并，请右键冲突文件选择「解决冲突」。"
+                    "正在合并，选中冲突文件后可在右侧预览中逐块解决。"
                 } else {
                     "合并尚未完成，请核对暂存区后提交。"
                 })
@@ -416,6 +417,7 @@ pub fn toolbar(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
 }
 
 pub fn welcome(ui: &mut Ui<'_>, s: &mut State, library: &mut library::Library) {
+    let palette = colors(ui);
     ui.column().fill().center().children(|ui| {
         ui.column().w(540).gap(14).children(|ui| {
             ui.row().gap(14).children(|ui| {
@@ -453,7 +455,9 @@ pub fn welcome(ui: &mut Ui<'_>, s: &mut State, library: &mut library::Library) {
             });
             if !library.is_empty() {
                 ui.row().w_fill().pt(14).children(|ui| {
-                    ui.text("最近打开").font_semibold().text_color(MUTED);
+                    ui.text("最近打开")
+                        .font_semibold()
+                        .text_color(palette.muted);
                     ui.spacer();
                     if ui
                         .button(format!("全部本地仓库   {}", Shortcut::command('p')))
@@ -474,16 +478,16 @@ pub fn welcome(ui: &mut Ui<'_>, s: &mut State, library: &mut library::Library) {
                             .h(38)
                             .gap(10)
                             .px(9)
-                            .hover(|s| s.bg(HOVER))
+                            .hover(|s| s.bg(palette.hover))
                             .children_with_response(|ui| {
-                                ui.icon(I::Folder).size(17).text_color(BLUE);
+                                ui.icon(I::Folder).size(17).text_color(palette.blue);
                                 ui.text(path.file_name().unwrap_or_default().to_string_lossy())
                                     .font_medium()
                                     .w(148)
                                     .truncate();
                                 ui.text(path.display())
                                     .text_size(12)
-                                    .text_color(MUTED)
+                                    .text_color(palette.muted)
                                     .w_fill()
                                     .truncate();
                             });
@@ -553,22 +557,120 @@ fn submodule_tree(
     }
 }
 
+fn worktree_tools(ui: &mut Ui<'_>, tree: &git::Worktree, job: &mut Option<Job>) {
+    for (label, icon, tool) in [
+        ("在文件夹中查看", I::FolderOpen, external::Open::Folder),
+        ("在外部编辑器中打开", I::Code, external::Open::Editor(None)),
+        ("在终端中打开", I::Terminal, external::Open::Terminal),
+    ] {
+        if ui.menu_item(label).icon(icon).clicked() {
+            *job = Some(Job::External(tool, tree.path.clone()));
+        }
+    }
+}
+
+fn worktree_row(ui: &mut Ui<'_>, tree: &git::Worktree, current: bool, job: &mut Option<Job>) {
+    let palette = colors(ui);
+    let (_, entry) = ui
+        .row()
+        .h(27)
+        .pl(31)
+        .pr(8)
+        .gap(6)
+        .w_fill()
+        .hover(|r| r.bg(palette.hover))
+        .children_with_response(|ui| {
+            let (icon, color) = match (current, tree.prunable) {
+                (true, _) => (I::Check, palette.blue),
+                (_, true) => (I::Warning, palette.red),
+                _ => (I::Folder, palette.muted),
+            };
+            ui.icon(icon).size(14).text_color(color);
+            ui.text(tree.label())
+                .w_fill()
+                .truncate()
+                .when(current, |t| t.font_bold().text_color(palette.blue));
+            if tree.main {
+                ui.text("主").text_size(12).muted();
+            }
+            if tree.locked {
+                ui.icon(I::Lock).size(13).text_color(palette.muted);
+            }
+            if tree.prunable {
+                ui.text("失效").text_size(12).text_color(palette.red);
+            }
+        });
+    ui.tooltip(&entry, tree.path.display());
+    if entry.double_clicked() && !current && !tree.prunable {
+        *job = Some(Job::OpenWorktree(tree.path.clone()));
+    }
+    ui.context_menu(&entry).children(|ui| {
+        if !tree.prunable {
+            if ui
+                .menu_item("打开工作树")
+                .icon(I::ListTree)
+                .disabled(current)
+                .clicked()
+            {
+                *job = Some(Job::OpenWorktree(tree.path.clone()));
+            }
+            worktree_tools(ui, tree, job);
+            ui.menu_separator();
+        }
+        if ui.menu_item("复制路径").icon(I::Copy).clicked() {
+            ui.copy_text(tree.path.display());
+        }
+        if tree.main {
+            return;
+        }
+        if tree.prunable {
+            if ui.menu_item("清理失效工作树…").icon(I::Trash).clicked() {
+                ui.open_dialog("prune-worktrees");
+            }
+            return;
+        }
+        let (label, icon) = match tree.locked {
+            true => ("解锁工作树", I::Unlock),
+            false => ("锁定工作树", I::Lock),
+        };
+        if ui.menu_item(label).icon(icon).clicked() {
+            *job = Some(Job::Write(Action::SetWorktreeLock(tree.clone())));
+        }
+        ui.menu_separator();
+        if ui
+            .menu_item("移除工作树…")
+            .icon(I::Trash)
+            .danger()
+            .disabled(current || tree.locked)
+            .clicked()
+        {
+            *job = Some(Job::InspectWorktree(tree.clone()));
+        }
+    });
+}
+
 pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
-    ui.column().fill().bg(PANEL).children(|ui| {
+    let palette = colors(ui);
+    ui.column().fill().bg(palette.panel).children(|ui| {
         ui.row()
             .h(38)
             .px(15)
             .gap(8)
-            .text_color(MUTED)
+            .text_color(palette.muted)
             .children(|ui| {
                 ui.icon(I::Layers).size(16);
                 ui.text("工作区").font_semibold();
             });
-        for (icon, name, files) in [
-            (I::FileGit, "文件状态", true),
-            (I::History, "提交历史", false),
+        for (icon, name, tool, chosen) in [
+            (I::FileGit, "文件状态", Tool::Work, s.files_only),
+            (
+                I::History,
+                "提交历史",
+                Tool::History,
+                !s.files_only && !s.search.open,
+            ),
+            (I::Search, "搜索", Tool::Search, s.search.open),
         ] {
-            let chosen = s.files_only == files;
             let (_, button) = ui
                 .row()
                 .mx(7)
@@ -577,20 +679,24 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
                 .rounded(3)
                 .px(12)
                 .gap(10)
-                .bg(if chosen { SELECT } else { PANEL })
-                .text_color(if chosen { WHITE } else { INK })
-                .when(!chosen, |r| r.hover(|t| t.bg(HOVER)))
+                .bg(if chosen {
+                    palette.select
+                } else {
+                    palette.panel
+                })
+                .text_color(if chosen { WHITE } else { palette.ink })
+                .when(!chosen, |r| r.hover(|t| t.bg(palette.hover)))
                 .children_with_response(|ui| {
                     ui.icon(icon).size(16);
                     ui.text(name);
                     ui.spacer();
-                    if files {
+                    if matches!(tool, Tool::Work) {
                         ui.text(s.repo.status.work.len() + s.repo.status.staged.len())
                             .text_size(12);
                     }
                 });
             if button.clicked() {
-                run(ui, s, if files { Tool::Work } else { Tool::History });
+                run(ui, s, tool);
             }
         }
         ui.column().h(10).children(|_| {});
@@ -606,16 +712,21 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
             (I::Tag, "标签"),
             (I::Cloud, "远程"),
             (I::Archive, "贮藏"),
+            (I::ListTree, "工作树"),
             (I::Folders, "子模块"),
         ];
         // Keep row mapping fixed for the current frame even when a click
         // collapses a group. CPUI measures the 32px headers as they enter view.
         let modules = &s.repo.submodules;
-        let lengths: [usize; 5] = std::array::from_fn(|i| {
+        let trees = &s.repo.worktrees;
+        let lengths: [usize; 6] = std::array::from_fn(|i| {
             if !s.open[i] {
                 return 1;
             }
-            if i == s.groups.len() {
+            if i == 4 {
+                return 1 + trees.len() + usize::from(s.repo.worktree_error.is_some());
+            }
+            if i == 5 {
                 return 1 + usize::from(!modules.is_empty() || s.repo.submodule_error.is_some());
             }
             1 + s.groups[i].len()
@@ -623,6 +734,7 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
         let mut next = None;
         let mut checkout = None;
         let mut module_click = None;
+        let mut job = None;
         ui.column().fill().pt(6).children(|ui| {
             ui.list(lengths.iter().sum())
                 .estimated_row_height(27)
@@ -634,7 +746,11 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
                         k += 1;
                     }
                     if row == 0 {
-                        let count = s.groups.get(k).map_or(modules.len(), Vec::len);
+                        let count = match k {
+                            4 => trees.len(),
+                            5 => modules.len(),
+                            _ => s.groups[k].len(),
+                        };
                         let (icon, title) = headers[k];
                         let (_, toggle) = ui
                             .row()
@@ -642,7 +758,7 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
                             .w_fill()
                             .px(11)
                             .gap(7)
-                            .hover(|r| r.bg(HOVER))
+                            .hover(|r| r.bg(palette.hover))
                             .children_with_response(|ui| {
                                 ui.icon(if s.open[k] {
                                     I::ChevronDown
@@ -650,20 +766,69 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
                                     I::ChevronRight
                                 })
                                 .size(13);
-                                ui.icon(icon).size(16).text_color(MUTED);
+                                ui.icon(icon).size(16).text_color(palette.muted);
                                 ui.text(title).font_semibold();
                                 ui.spacer();
-                                ui.text(count).text_size(12).text_color(MUTED);
+                                ui.text(count).text_size(12).text_color(palette.muted);
+                                if k == 4
+                                    && ui
+                                        .button("")
+                                        .icon(I::Plus)
+                                        .small()
+                                        .ghost()
+                                        .aria_label("创建工作树")
+                                        .tooltip("创建工作树")
+                                        .disabled(s.repo.worktree_error.is_some())
+                                        .clicked()
+                                {
+                                    s.forms.open_worktree(ui, &s.repo, None, None);
+                                }
                             });
+                        if k == 4 {
+                            ui.context_menu(&toggle).children(|ui| {
+                                if ui
+                                    .menu_item("创建工作树…")
+                                    .icon(I::Plus)
+                                    .disabled(s.repo.worktree_error.is_some())
+                                    .clicked()
+                                {
+                                    s.forms.open_worktree(ui, &s.repo, None, None);
+                                }
+                                if ui
+                                    .menu_item("清理失效工作树…")
+                                    .icon(I::Trash)
+                                    .disabled(!trees.iter().any(|t| t.prunable))
+                                    .clicked()
+                                {
+                                    ui.open_dialog("prune-worktrees");
+                                }
+                            });
+                        }
                         if toggle.clicked() {
                             s.open[k] = !s.open[k];
                         }
                         return;
                     }
-                    if k == s.groups.len() {
+                    if k == 4 {
+                        if let Some(error) = &s.repo.worktree_error {
+                            ui.text(error).w_fill().text_color(palette.red);
+                            return;
+                        }
+                        let tree = &trees[row - 1];
+                        ui.key(&tree.path, |ui| {
+                            worktree_row(
+                                ui,
+                                tree,
+                                library::same_path(&s.repo.root, &tree.path),
+                                &mut job,
+                            );
+                        });
+                        return;
+                    }
+                    if k == 5 {
                         ui.column().w_fill().pl(24).pr(8).children(|ui| {
                             if let Some(error) = &s.repo.submodule_error {
-                                ui.text(error).w_fill().text_color(RED);
+                                ui.text(error).w_fill().text_color(palette.red);
                                 return;
                             }
                             ui.tree(&mut s.selected_module).children(|tree| {
@@ -675,7 +840,11 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
                     let r = &s.repo.refs[s.groups[k][row - 1]];
                     ui.key(&r.key, |ui| {
                         let head = r.is_current_branch(s.repo.current());
-                        let active = s.repo.scope.reference.as_ref() == Some(&r.key);
+                        let occupied = (k == 0 && !head)
+                            .then(|| s.repo.branch_worktree(&r.name))
+                            .flatten();
+                        let active =
+                            !s.search.open && s.repo.scope.reference.as_ref() == Some(&r.key);
                         let (_, entry) = ui
                             .row()
                             .h(27)
@@ -683,11 +852,11 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
                             .pr(8)
                             .gap(6)
                             .w_fill()
-                            .when(active, |u| u.bg(HOVER))
-                            .hover(|r| r.bg(HOVER))
+                            .when(active, |u| u.bg(palette.hover))
+                            .hover(|r| r.bg(palette.hover))
                             .children_with_response(|ui| {
                                 if head {
-                                    ui.icon(I::Check).size(14).text_color(BLUE);
+                                    ui.icon(I::Check).size(14).text_color(palette.blue);
                                 } else {
                                     ui.column().w(14).children(|_| {});
                                 }
@@ -695,7 +864,17 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
                                     .when(head, |t| t.font_bold())
                                     .w_fill()
                                     .truncate()
-                                    .text_color(if head || active { BLUE } else { INK });
+                                    .text_color(if head || active {
+                                        palette.blue
+                                    } else {
+                                        palette.ink
+                                    });
+                                if let Some(tree) = occupied {
+                                    ui.icon(I::ListTree)
+                                        .size(14)
+                                        .text_color(palette.muted)
+                                        .tooltip(tree.path.display());
+                                }
                             });
                         ui.context_menu(&entry).children(|ui| {
                             if k == 2 {
@@ -751,8 +930,26 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
                             if ui.menu_item("查看历史").icon(I::History).clicked() {
                                 next = Some(r.key.clone());
                             }
-                            if k == 0
-                                && !head
+                            if let Some(tree) = occupied
+                                && !tree.prunable
+                            {
+                                if ui.menu_item("打开所在工作树").icon(I::ListTree).clicked()
+                                {
+                                    job = Some(Job::OpenWorktree(tree.path.clone()));
+                                }
+                                worktree_tools(ui, tree, &mut job);
+                            }
+                            if matches!(k, 0 | 2)
+                                && ui
+                                    .menu_item("创建工作树…")
+                                    .icon(I::FolderPlus)
+                                    .disabled(s.repo.worktree_error.is_some())
+                                    .clicked()
+                            {
+                                s.forms.open_worktree(ui, &s.repo, Some(r), None);
+                            }
+                            let available = k == 0 && !head && occupied.is_none();
+                            if available
                                 && ui.menu_item("切换到此分支…").icon(I::GitBranch).clicked()
                             {
                                 s.forms.open_branch(ui, None, Some(&r.name));
@@ -764,6 +961,15 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
                                 s.forms.merge.clone_from(&r.key);
                                 s.forms.merge_mode = s.settings.merge;
                                 ui.open_dialog("merge");
+                            }
+                            if available
+                                && ui
+                                    .menu_item("删除本地分支…")
+                                    .icon(I::Trash)
+                                    .danger()
+                                    .clicked()
+                            {
+                                s.forms.confirm_branch_delete(ui, &r.name);
                             }
                             if k == 3 && ui.menu_item("恢复这条贮藏…").icon(I::Archive).clicked()
                             {
@@ -780,7 +986,9 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
                         });
                         if entry.double_clicked() && matches!(k, 0 | 2) {
                             checkout = Some(r.clone());
-                        } else if entry.clicked() {
+                            return;
+                        }
+                        if entry.clicked() {
                             next = Some(r.key.clone());
                         }
                     });
@@ -793,9 +1001,37 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
             s.selected_module = Some(path);
             return;
         }
+        if let Some(job) = job {
+            s.request(job);
+            return;
+        }
         if let Some(reference) = checkout {
+            let local = match reference.group {
+                0 => Some(&reference),
+                _ => {
+                    let mut tracking = s
+                        .repo
+                        .refs
+                        .iter()
+                        .filter(|r| r.group == 0 && r.upstream == reference.key);
+                    tracking.next().filter(|_| tracking.next().is_none())
+                }
+            };
+            if let Some(tree) = local
+                .filter(|r| !r.is_current_branch(s.repo.current()))
+                .and_then(|r| s.repo.branch_worktree(&r.name))
+            {
+                if tree.prunable {
+                    ui.open_dialog("prune-worktrees");
+                    return;
+                }
+                s.request(Job::OpenWorktree(tree.path.clone()));
+                return;
+            }
             s.request(Job::Write(Action::Checkout(reference)));
-        } else if let Some(key) = next {
+            return;
+        }
+        if let Some(key) = next {
             s.scope_ref(Some(key));
         }
     });
@@ -814,19 +1050,20 @@ fn stop_button(ui: &mut Ui<'_>, s: &State) {
 }
 
 pub fn progress(ui: &mut Ui<'_>, s: &State) {
+    let palette = colors(ui);
     let Some(label) = s.wait_label(ui) else {
         return;
     };
     ui.overlay(cpui::Place::Center)
         .rounded(9)
-        .border(1, LINE)
-        .bg(WHITE)
+        .border(1, palette.line)
+        .bg(palette.background)
         .shadow_md()
         .px(22)
         .py(17)
         .children(|ui| {
             ui.row().h(30).gap(12).center().children(|ui| {
-                ui.row().text_color(BLUE).children(|ui| {
+                ui.row().text_color(palette.blue).children(|ui| {
                     ui.spinner().size(26).aria_label(label);
                 });
                 ui.text(format_args!("正在{label}…"))
@@ -854,6 +1091,7 @@ pub fn workspace_height(ui: &Ui<'_>, s: &State) -> f32 {
 }
 
 pub fn footer(ui: &mut Ui<'_>, s: &State) {
+    let palette = colors(ui);
     if !show_footer(s) {
         return;
     }
@@ -864,8 +1102,8 @@ pub fn footer(ui: &mut Ui<'_>, s: &State) {
         .px(12)
         .gap(7)
         .text_size(12)
-        .bg(PANEL)
-        .text_color(MUTED)
+        .bg(palette.panel)
+        .text_color(palette.muted)
         .children(|ui| {
             if s.ready() {
                 ui.icon(I::GitBranch).size(14);
@@ -877,11 +1115,11 @@ pub fn footer(ui: &mut Ui<'_>, s: &State) {
                 let status = &s.repo.status;
                 if !status.upstream.is_empty() {
                     ui.text(format_args!("↑ {}   ↓ {}", status.ahead, status.behind))
-                        .text_color(BLUE);
+                        .text_color(palette.blue);
                 }
                 divider(ui);
                 if let Some(i) = s.commit {
-                    ui.text(format_args!("历史提交 {}", git::short(&s.repo.log[i].oid)));
+                    ui.text(format_args!("历史提交 {}", git::short(&s.log()[i].oid)));
                 } else {
                     ui.text(format_args!(
                         "已暂存 {}    未暂存 {}",
@@ -891,14 +1129,15 @@ pub fn footer(ui: &mut Ui<'_>, s: &State) {
                 }
                 if status.conflicts > 0 {
                     ui.text(format_args!("{} 个冲突", status.conflicts))
-                        .text_color(RED);
+                        .text_color(palette.red);
                 }
             } else {
                 ui.text("SmallGit");
             }
             ui.spacer();
             if let Some(label) = s.busy_label() {
-                ui.text(format_args!("正在{label}…")).text_color(BLUE);
+                ui.text(format_args!("正在{label}…"))
+                    .text_color(palette.blue);
                 stop_button(ui, s);
             } else if s.ready() {
                 ui.text(format_args!("{REFRESH_KEY} 刷新"));

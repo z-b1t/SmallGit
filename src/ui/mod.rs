@@ -1,5 +1,6 @@
 mod changes;
 mod chrome;
+mod colors;
 mod composer;
 mod dialogs;
 mod external;
@@ -15,6 +16,7 @@ mod tabs;
 #[path = "../../tests/ui/mod.rs"]
 mod tests;
 
+use colors::colors;
 use cpui::{App, Bitmap, Color, IconName as I, Key, Options, Shortcut, Theme, Ui};
 use smallgit::git::{self, Action, File, Git, Network, Patch, Repo, Scope, Source};
 use smallgit::settings::Settings;
@@ -29,17 +31,6 @@ static APP_ICON: LazyLock<Bitmap> = LazyLock::new(|| {
 });
 
 const WHITE: Color = Color::hex(0xffffff);
-const PANEL: Color = Color::hex(0xf5f7fa);
-const LINE: Color = Color::hex(0xd7dfe9);
-const HOVER: Color = Color::hex(0xe8f1ff);
-const INK: Color = Color::hex(0x192e4d);
-const BLUE: Color = Color::hex(0x155ec1);
-const MUTED: Color = Color::hex(0x566882);
-const SELECT: Color = Color::hex(0x2079dd);
-const TEAL: Color = Color::hex(0x008369);
-const VIOLET: Color = Color::hex(0x7653c9);
-const RED: Color = Color::hex(0xbf3942);
-const HEADER: Color = Color::hex(0x0b489f);
 const MENU_HEIGHT: u32 = 32;
 const TAB_HEIGHT: u32 = 30;
 const TOOLBAR_HEIGHT: u32 = 58;
@@ -99,22 +90,18 @@ impl Desktop {
     }
 }
 
-fn theme() -> Theme {
-    let mut t = Theme::light().compact();
-    t.background = WHITE;
-    t.foreground = INK;
-    t.border = LINE;
-    t.accent = BLUE;
-    t.radius = 3.;
-    t.font_size = 13.;
-    t.font_size_sm = 12.;
-    t
-}
 fn rule(ui: &mut Ui<'_>) {
-    ui.row().w_fill().h(1).bg(LINE).children(|_| {});
+    let palette = colors(ui);
+    ui.row().w_fill().h(1).bg(palette.line).children(|_| {});
 }
 fn divider(ui: &mut Ui<'_>) {
-    ui.column().w(1).h(15).mx(4).bg(LINE).children(|_| {});
+    let palette = colors(ui);
+    ui.column()
+        .w(1)
+        .h(15)
+        .mx(4)
+        .bg(palette.line)
+        .children(|_| {});
 }
 fn center(ui: &mut Ui<'_>, text: &str) {
     ui.column().fill().p(12).center().children(|ui| {
@@ -151,6 +138,7 @@ impl App for Desktop {
     }
 
     fn ui(&mut self, ui: &mut Ui<'_>) {
+        let palette = colors(ui);
         // Keep notifications clear of the draggable menu, tabs and bottom controls.
         ui.set_toast_position(cpui::ToastPosition::BottomCenter);
         ui.set_toast_insets(cpui::Edges {
@@ -186,6 +174,9 @@ impl App for Desktop {
             "open-path",
             "error",
             "branch",
+            "worktree",
+            "remove-worktree",
+            "prune-worktrees",
             "network",
             "repository",
             "recover-index",
@@ -197,6 +188,7 @@ impl App for Desktop {
             "discard-hunk",
             "reverse",
             "conflict",
+            "leave-conflict",
             "resolved",
             "clone",
             "merge",
@@ -205,10 +197,25 @@ impl App for Desktop {
             "apply",
             "discard",
             "close-tab",
+            "rename-workspace",
+            "delete-workspace",
         ]
         .iter()
         .any(|k| ui.is_dialog_open(*k));
         if !s.locked() && !modal && !s.picking_folder {
+            if s.ready() && ui.shortcut_pressed(Shortcut::command('f')) {
+                match s.search.open {
+                    true => s.search.focus = true,
+                    false => {
+                        s.show_history();
+                        s.find.focus = true;
+                    }
+                }
+            }
+            if s.find.open && !s.files_only && !s.search.open && ui.key_pressed(Key::Escape) {
+                s.find.close();
+                ui.take_key(Key::Escape);
+            }
             self.pending_open
                 .extend(ui.input().dropped.first().cloned());
             if let Some(path) = self.pending_open.pop_front() {
@@ -223,9 +230,12 @@ impl App for Desktop {
                 chrome::browse(ui, s);
             } else if s.ready() && ui.shortcut_pressed(Shortcut::command('w')) {
                 s.close_tab = true;
+            } else if s.conflict_dirty() && ui.shortcut_pressed(Shortcut::command('s')) {
+                s.save_conflict(false);
             } else if ui.key_pressed(Key::F5)
                 || (cfg!(target_os = "macos") && ui.shortcut_pressed(Shortcut::command('r')))
                 || (s.settings.refresh_focus
+                    && !s.conflict_dirty()
                     && focused
                     && !self.focused
                     && !s.busy()
@@ -233,12 +243,11 @@ impl App for Desktop {
             {
                 s.refresh();
             } else if s.ready() && ui.shortcut_pressed(Shortcut::command('1')) {
-                s.files_only = true;
-                if s.commit.is_some() {
-                    s.select(None);
-                }
+                s.show_files();
             } else if s.ready() && ui.shortcut_pressed(Shortcut::command('2')) {
-                s.files_only = false;
+                s.show_history();
+            } else if s.ready() && ui.shortcut_pressed(Shortcut::command('3')) {
+                s.show_search();
             }
         }
         self.focused = focused;
@@ -290,9 +299,9 @@ impl App for Desktop {
                                         composer::workspace(ui, s, None);
                                     } else {
                                         let lower = self.lower;
-                                        let height = match s.commit {
-                                            Some(_) => &mut self.detail_height,
-                                            None => &mut self.lower,
+                                        let height = match s.search.open || s.commit.is_some() {
+                                            true => &mut self.detail_height,
+                                            false => &mut self.lower,
                                         };
                                         ui.resizable(height)
                                             .vertical()
@@ -310,7 +319,9 @@ impl App for Desktop {
                                                         i,
                                                         &mut self.detail_ratio,
                                                     );
-                                                } else {
+                                                    return;
+                                                }
+                                                if !s.search.open {
                                                     composer::workspace(ui, s, Some(lower));
                                                 }
                                             });
@@ -327,7 +338,7 @@ impl App for Desktop {
             });
             if !docked && self.tabs.library.visible {
                 let (w, h) = ui.window_size();
-                let y = (MENU_HEIGHT + if s.ready() { TAB_HEIGHT } else { 0 }) as f32;
+                let y = (MENU_HEIGHT + TAB_HEIGHT) as f32;
                 let x = w - library::WIDTH;
                 if ui.input().pressed
                     && ui.input().pointer.is_some_and(|(px, py)| px < x && py >= y)
@@ -338,21 +349,27 @@ impl App for Desktop {
                         .disabled(switching)
                         .w(library::WIDTH)
                         .h(h - y)
-                        .bg(PANEL)
+                        .bg(palette.panel)
                         .shadow_md()
                         .children_with_response(|ui| self.tabs.panel(ui, s, false));
                 }
             }
         });
-        s.dispatch(ui, &self.tabs);
+        s.dispatch(ui, &mut self.tabs);
         chrome::footer(ui, s);
-        dialogs::show(ui, s);
+        dialogs::show(ui, s, &self.tabs);
         self.preferences.show(ui, s, &mut self.tabs);
         self.tabs.finish(ui, s);
-        self.fetch
-            .tick(ui, s, modal || ui.is_dialog_open("settings"));
+        self.tabs.finish_workspace(ui, s);
+        s.leave_dialog(ui, &mut self.tabs);
+        self.fetch.tick(
+            ui,
+            s,
+            &mut self.tabs.other,
+            modal || ui.is_dialog_open("settings"),
+        );
         // A dialog can enqueue a write after the footer has been drawn.
-        s.dispatch(ui, &self.tabs);
+        s.dispatch(ui, &mut self.tabs);
         if !ui.is_dialog_open("error") {
             chrome::progress(ui, s);
         }
@@ -366,8 +383,8 @@ impl App for Desktop {
                 .w_fill();
             }
             if let Some(error) = &self.save_error {
-                ui.text(format_args!("无法保存标签记录。{error}"))
-                    .text_color(RED)
+                ui.text(format_args!("无法保存工作区。{error}"))
+                    .text_color(palette.red)
                     .w_fill();
             }
             if dialogs::buttons(ui, "exit", "仍然退出", s.writing()) {
@@ -385,6 +402,10 @@ impl App for Desktop {
     }
     fn close_requested(&mut self, _: cpui::Window) -> bool {
         if self.state.writing() {
+            return false;
+        }
+        if self.state.conflict_dirty() {
+            self.state.leave = Some(state::Leave::Exit);
             return false;
         }
         if self.state.loading(Focus::New) {
@@ -424,14 +445,14 @@ pub(super) fn run(path: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error
         Some(instance) => instance,
         None => return Ok(()),
     };
+    let desktop = Desktop::new(path);
     let options = Options::new("SmallGit")
         .fonts(fonts())
         .icon(APP_ICON.clone())
-        .theme(theme())
+        .theme(colors::theme(desktop.state.settings.dark))
         .decorations(!cfg!(windows))
         .size(1390, 860)
         .min_size(960, 620);
-    let desktop = Desktop::new(path);
     #[cfg(windows)]
     let desktop = Desktop {
         instance,

@@ -28,11 +28,154 @@ fn titles(w: &WindowTest) -> Vec<String> {
         .iter()
         .filter(|(_, n)| {
             n.role() == Role::Label
+                && n.label() != Some("切换工作区")
                 && n.bounds()
                     .is_some_and(|r| r.y0 >= top && r.y1 <= top + TAB_HEIGHT as f64)
         })
         .filter_map(|(_, n)| n.value().map(str::to_owned))
         .collect()
+}
+
+#[test]
+fn worktree_tabs_follow_branch_occupancy_and_remove_only_after_confirmation() {
+    let (tmp, g) = fixture();
+    g.read(&["commit", "--allow-empty", "-qm", "base"]).unwrap();
+    let mut w = launch(&tmp.0, Some(g.root.clone()));
+    w.app.state.draft = "保留主目录的草稿".into();
+    w.click_control(Role::Button, "创建工作树");
+    w.settle();
+    w.ctx.input.text.push_str("feature/ui");
+    w.frame();
+    w.settle();
+    w.screenshot("worktree-create");
+    w.click_control(Role::Button, "创建");
+    let linked = tmp.0.join("TapTap-feature-ui");
+    assert_eq!(w.app.state.repo.root, linked);
+    assert_eq!(w.app.state.repo.current().branch, "feature/ui");
+    assert!(w.app.state.draft.is_empty());
+    w.app.state.draft = "工作树草稿".into();
+    w.click(230., 45.);
+    assert_eq!(w.app.state.draft, "保留主目录的草稿");
+    w.settle();
+    w.screenshot("worktree-sidebar");
+    let branch = w.control_rect(Role::Label, "feature/ui", 0);
+    w.ctx.input.pointer = Some((85., (branch.y0 + 5.) as f32));
+    for _ in 0..2 {
+        w.ctx.input.pressed = true;
+        w.frame();
+        w.ctx.input.released = true;
+        w.frame();
+    }
+    w.wait();
+    assert_eq!(w.app.state.repo.root, linked);
+    assert_eq!(w.app.state.draft, "工作树草稿");
+    assert_eq!(w.app.tabs.other.len(), 1);
+    assert_eq!(g.status().unwrap().head.branch, "main");
+    w.click(230., 45.);
+    fs::write(g.root.join(".git/info/exclude"), "*.local\n").unwrap();
+    fs::write(linked.join("private.local"), "keep").unwrap();
+    let remove = |w: &mut WindowTest| {
+        let tree = w.control_rect(Role::Label, "feature/ui", 1);
+        w.context(85., (tree.y0 + 5.) as f32);
+        w.click_control(Role::MenuItem, "移除工作树…");
+        w.settle();
+    };
+    remove(&mut w);
+    w.screenshot("worktree-remove");
+    w.control_rect(Role::Label, "private.local", 0);
+    w.control_rect(
+        Role::Label,
+        "该工作树有未保存的提交说明草稿，移除后将丢失。",
+        0,
+    );
+    w.click_control(Role::Button, "取消");
+    assert!(linked.join("private.local").exists());
+    assert!(w.app.tabs.has_worktree_draft(&linked));
+    fs::remove_file(linked.join("private.local")).unwrap();
+    remove(&mut w);
+    w.click_control(Role::Button, "确认移除");
+    assert!(!linked.exists());
+    assert!(w.app.tabs.other.is_empty());
+    assert_eq!(w.app.state.repo.worktrees.len(), 1);
+    assert_eq!(
+        w.app.state.repo.available_branches().next().unwrap().name,
+        "feature/ui"
+    );
+    for file in ["workspaces.toml", "recent.txt"] {
+        assert!(
+            !fs::read_to_string(tmp.0.join(file))
+                .unwrap()
+                .contains("TapTap-feature-ui")
+        );
+    }
+}
+
+#[test]
+fn workspaces_keep_separate_tabs_and_in_memory_drafts() {
+    let (tmp, g) = fixture();
+    saved_tabs(&tmp.0, &g, &["other"]);
+    let mut w = launch(&tmp.0, None);
+    let workspace = |w: &WindowTest, name: &str| {
+        w.ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some("切换工作区") && n.value() == Some(name))
+    };
+    assert!(workspace(&w, "TapTap"));
+    w.app.state.draft = "第一个仓库的草稿".into();
+    w.click_control(Role::Label, "other");
+    w.app.state.draft = "第二个仓库的草稿".into();
+    w.click(75., 47.);
+    w.settle();
+    w.click_control(Role::MenuItem, "新建工作区");
+    assert!(!w.app.state.ready());
+    assert!(workspace(&w, "未命名"));
+    w.app.state.open_path(tmp.0.join("other"));
+    w.wait();
+    assert!(workspace(&w, "other"));
+    assert!(w.app.state.draft.is_empty());
+    w.click(75., 47.);
+    w.click_control(Role::MenuItem, "重命名当前工作区…");
+    w.settle();
+    w.ctx.input.keys.push(Key::SelectAll);
+    w.frame();
+    w.ctx.input.text.push_str("工具");
+    w.frame();
+    w.click_control(Role::Button, "确定");
+    w.settle();
+    assert!(workspace(&w, "工具"));
+    assert_eq!(w.app.tabs.drafts(&w.app.state), 2);
+    w.click(75., 47.);
+    w.settle();
+    w.screenshot("workspace-menu");
+    w.click_control(Role::MenuItem, "TapTap    2 个仓库");
+    assert_eq!(titles(&w), ["TapTap", "other"]);
+    assert_eq!(w.app.state.repo.name(), "other");
+    assert_eq!(w.app.state.draft, "第二个仓库的草稿");
+    finish_preloading(&mut w);
+    w.click_control(Role::Label, "TapTap");
+    assert_eq!(w.app.state.draft, "第一个仓库的草稿");
+    let saved = fs::read_to_string(tmp.0.join("workspaces.toml")).unwrap();
+    assert!(!saved.contains("草稿"));
+    drop(w);
+
+    let mut w = launch(&tmp.0, None);
+    assert_eq!(w.app.state.repo.name(), "TapTap");
+    assert_eq!(w.app.tabs.drafts(&w.app.state), 0);
+    w.click(75., 47.);
+    w.click_control(Role::MenuItem, "工具    1 个仓库");
+    assert_eq!(titles(&w), ["other"]);
+    w.ctx.input.shortcuts.push(Shortcut::command('w'));
+    w.wait();
+    assert!(workspace(&w, "工具"));
+    w.click(75., 47.);
+    w.click_control(Role::MenuItem, "删除当前工作区…");
+    w.settle();
+    w.click_control(Role::Button, "删除");
+    w.settle();
+    assert_eq!(titles(&w), ["TapTap", "other"]);
+    assert!(tmp.0.join("other/.git").is_dir());
 }
 
 #[test]
@@ -54,11 +197,11 @@ fn restarting_preserves_order_selection_and_explicit_closures() {
     for (name, to) in [("TapTap", 460.), ("项目 二", 255.)] {
         let left = w.control_rect(Role::Label, name, 0).x0;
         w.ctx.input.time = Some(now);
-        w.ctx.input.pointer = Some((50., 47.));
+        w.ctx.input.pointer = Some((230., 47.));
         w.ctx.input.down = true;
         w.ctx.input.pressed = true;
         w.frame();
-        w.ctx.input.pointer = Some((to, 47.));
+        w.ctx.input.pointer = Some((to + 180., 47.));
         w.frame();
         assert!(w.control_rect(Role::Label, name, 0).x0 > left + 190.);
         let neighbor = w.control_rect(Role::Label, "第三个", 0).x0;
@@ -217,7 +360,11 @@ fn reopening_a_suspended_tab_restores_the_filtered_commit_and_file() {
     let mut w = launch(&tmp.0, Some(git.root.clone()));
     w.app.state.scope_ref(Some("refs/heads/main".into()));
     w.wait();
-    w.app.state.query = "sample".into();
+    w.app
+        .state
+        .filter
+        .selected_authors
+        .insert("示例用户 A".into());
     w.app.state.reindex();
     w.app.state.draft = "保存草稿".into();
     let src = w.app.state.history_source().unwrap();
@@ -236,7 +383,7 @@ fn reopening_a_suspended_tab_restores_the_filtered_commit_and_file() {
     w.wait();
     assert_eq!(titles(&w), ["TapTap", "other"]);
     assert_eq!(w.app.state.repo.scope, scope);
-    assert_eq!(w.app.state.query, "sample");
+    assert!(w.app.state.filter.selected_authors.contains("示例用户 A"));
     assert_eq!(w.app.state.draft, "保存草稿");
     assert_eq!(w.app.state.commit, Some(0));
     assert_eq!(w.app.state.selected_file().unwrap().path, "b");
@@ -383,9 +530,11 @@ fn first_switch_after_restart_and_rapid_clicks_never_blank_the_workspace() {
     w.ctx.input.shortcuts.push(Shortcut::command('w'));
     w.frame();
     w.app.tabs.save(&w.app.state).unwrap();
-    let saved = fs::read_to_string(tmp.0.join("tabs.txt")).unwrap();
-    assert_eq!(saved.lines().count(), 3);
-    assert!(!saved.contains("TapTap"));
+    let saved = fs::read_to_string(tmp.0.join("workspaces.toml")).unwrap();
+    let saved: toml::Value = toml::from_str(&saved).unwrap();
+    let roots = saved["items"][0]["roots"].as_array().unwrap();
+    assert_eq!(roots.len(), 2);
+    assert_eq!(Path::new(roots[0].as_str().unwrap()), tmp.0.join("second"));
     w.frame();
     assert!(has_label(&w, "工作区"));
     w.wait();
@@ -411,12 +560,12 @@ fn tab_colors_follow_the_right_clicked_repository_across_restarts() {
     saved_tabs(&tmp.0, &g, &["second"]);
     let second = tmp.0.join("second");
     let mut w = launch(&tmp.0, None);
-    w.context(255., 47.);
+    w.context(435., 47.);
     w.click_control(Role::MenuItem, "紫色");
     assert_eq!(w.app.state.repo.name(), "TapTap");
     assert_eq!(w.app.tabs.library.tab_color(&g.root), None);
     let purple = w.app.tabs.library.tab_color(&second).unwrap();
-    w.context(50., 47.);
+    w.context(230., 47.);
     w.click_control(Role::MenuItem, "绿色");
     let green = w.app.tabs.library.tab_color(&g.root).unwrap();
     assert_ne!(green, purple);
@@ -425,7 +574,7 @@ fn tab_colors_follow_the_right_clicked_repository_across_restarts() {
     let mut w = launch(&tmp.0, None);
     assert_eq!(w.app.tabs.library.tab_color(&g.root), Some(green));
     assert_eq!(w.app.tabs.library.tab_color(&second), Some(purple));
-    w.context(255., 47.);
+    w.context(435., 47.);
     w.screenshot("tab-colors");
     w.click_control(Role::MenuItem, "恢复默认颜色");
     assert_eq!(w.app.tabs.library.tab_color(&second), None);
@@ -437,27 +586,29 @@ fn dragging_the_active_tab_left_keeps_the_visible_range() {
     let (tmp, g) = fixture();
     saved_tabs(&tmp.0, &g, &["one", "two", "three", "four", "five", "six"]);
     let mut w = launch(&tmp.0, Some(tmp.0.join("six")));
-    w.screen = Offscreen::new(960., 620., 1.).unwrap();
+    w.screen = Offscreen::new(1140., 620., 1.).unwrap();
     w.wait();
     assert_eq!(titles(&w), ["one", "two", "three", "four", "five", "six"]);
+    let first = w.control_rect(Role::Label, "one", 0);
     let start = w.control_rect(Role::Label, "six", 0);
-    w.ctx.input.pointer = Some((760., 47.));
+    let right = start.x0 as f32 + 5.;
+    w.ctx.input.pointer = Some((right, 47.));
     w.ctx.input.pressed = true;
     w.ctx.input.down = true;
     w.frame();
     let now = Instant::now();
     w.ctx.input.time = Some(now);
-    w.ctx.input.pointer = Some((760., 220.));
+    w.ctx.input.pointer = Some((right, 220.));
     w.frame();
     assert_eq!(w.control_rect(Role::Label, "six", 0), start);
     w.ctx.input.pointer = Some((50., 260.));
     w.frame();
     let moved = w.control_rect(Role::Label, "six", 0);
-    assert!(moved.x0 < 100.);
+    assert_eq!(moved.x0, first.x0);
     assert_eq!(moved.y0, start.y0);
     w.ctx.input.time = Some(now + Duration::from_millis(60));
     w.frame();
-    assert!(w.control_rect(Role::Label, "one", 0).x0 > 100.);
+    assert!(w.control_rect(Role::Label, "one", 0).x0 > first.x0 + 60.);
     w.screenshot("tab-outside-strip");
     w.ctx.input.down = false;
     w.ctx.input.released = true;
@@ -469,14 +620,14 @@ fn dragging_the_active_tab_left_keeps_the_visible_range() {
     assert_eq!(titles(&w), ["six", "one", "two", "three", "four", "five"]);
     assert_eq!(w.app.state.repo.name(), "six");
 
-    w.ctx.input.pointer = Some((50., 47.));
+    w.ctx.input.pointer = Some((first.x0 as f32 + 5., 47.));
     w.ctx.input.pressed = true;
     w.ctx.input.down = true;
     w.frame();
-    w.ctx.input.pointer = Some((760., 15.));
+    w.ctx.input.pointer = Some((right, 15.));
     w.frame();
     let moved = w.control_rect(Role::Label, "six", 0);
-    assert!(moved.x0 > 700.);
+    assert!((moved.x0 - start.x0).abs() < 1.);
     assert_eq!(moved.y0, start.y0);
     w.ctx.input.keys.push(Key::Escape);
     w.frame();
@@ -484,8 +635,10 @@ fn dragging_the_active_tab_left_keeps_the_visible_range() {
     w.ctx.input.released = true;
     w.wait();
     w.app.tabs.save(&w.app.state).unwrap();
-    let saved = fs::read_to_string(tmp.0.join("tabs.txt")).unwrap();
-    assert_eq!(Path::new(saved.lines().nth(2).unwrap()), tmp.0.join("six"));
+    let saved = fs::read_to_string(tmp.0.join("workspaces.toml")).unwrap();
+    let saved: toml::Value = toml::from_str(&saved).unwrap();
+    let roots = saved["items"][0]["roots"].as_array().unwrap();
+    assert_eq!(Path::new(roots[1].as_str().unwrap()), tmp.0.join("six"));
 }
 
 fn finish_preloading(w: &mut WindowTest) {

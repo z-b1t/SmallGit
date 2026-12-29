@@ -598,7 +598,8 @@ fn summary_counts_each_path_once_and_budget_never_installs_partial_results() {
     let repo = g.load(Scope::default()).unwrap();
     assert_eq!(repo.status.work.len(), 2);
     assert_eq!(repo.status.staged.len(), 1);
-    assert!(repo.log[0].matches("测试 initial", &mut String::new()));
+    assert!(repo.log[0].matches(&regex::Regex::new("^测试$").unwrap()));
+    assert!(repo.log[0].matches(&regex::Regex::new("^initial$").unwrap()));
 }
 
 #[test]

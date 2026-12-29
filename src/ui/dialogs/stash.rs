@@ -28,6 +28,7 @@ pub fn open_stash(ui: &mut Ui<'_>, s: &mut State) {
 }
 
 pub(super) fn show(ui: &mut Ui<'_>, s: &mut State) {
+    let palette = colors(ui);
     if !ui.is_dialog_open("stash") {
         s.forms.stash = Form::default();
         return;
@@ -53,7 +54,7 @@ pub(super) fn show(ui: &mut Ui<'_>, s: &mut State) {
                     ui.row().gap(4).children(|ui| {
                         ui.checkbox(&mut form.limited, "已暂存文件 / 选中的文件")
                             .disabled(!staged && form.selected.is_empty());
-                        ui.icon(I::Info).size(14).text_color(MUTED)
+                        ui.icon(I::Info).size(14).text_color(palette.muted)
                             .tooltip("优先贮藏已暂存的更改。没有暂存内容时，仅贮藏未暂存列表中选中的文件。");
                     });
                     if form.limited {
@@ -72,7 +73,7 @@ pub(super) fn show(ui: &mut Ui<'_>, s: &mut State) {
                     }
                     ui.checkbox(&mut form.all, "所有").disabled(form.limited);
                     if form.all {
-                        ui.text("「所有」也会贮藏并移走未跟踪和被忽略的文件。").w_fill().text_color(RED);
+                        ui.text("「所有」也会贮藏并移走未跟踪和被忽略的文件。").w_fill().text_color(palette.red);
                     } else if form.limited {
                         let (what, n) = if staged {
                             ("已暂存", status.staged.len())
@@ -86,7 +87,7 @@ pub(super) fn show(ui: &mut Ui<'_>, s: &mut State) {
                     || (form.limited && form.selected.iter().any(|f| f.code == '?'));
                 let blocker = status.stash_blocker(untracked, form.all);
                 if let Some(reason) = blocker {
-                    ui.text(reason).w_fill().text_color(RED);
+                    ui.text(reason).w_fill().text_color(palette.red);
                 }
                 ui.row().w_fill().gap(6).justify_end().children(|ui| {
                     actions(ui, "stash", "确定", locked || blocker.is_some())

@@ -154,6 +154,7 @@ fn push_branch_field(ui: &mut Ui<'_>, text: &mut String, branches: &[&str]) {
 }
 
 fn pull(ui: &mut Ui<'_>, form: &mut Form, repo: &Repo, branches: &[&str]) -> bool {
+    let palette = colors(ui);
     let refresh = ui.row().w_fill().gap(7).children(|ui| {
         label(ui, "要拉取的远程分支", 123);
         let mut choices: Vec<_> = branches.iter().map(|&name| (name, name)).collect();
@@ -194,8 +195,8 @@ fn pull(ui: &mut Ui<'_>, form: &mut Form, repo: &Repo, branches: &[&str]) -> boo
     let options = &mut form.options;
     ui.column()
         .w_fill()
-        .bg(WHITE)
-        .border(1, EDGE)
+        .bg(palette.background)
+        .border(1, palette.edge)
         .px(12)
         .py(8)
         .gap(5)
@@ -217,19 +218,19 @@ fn pull(ui: &mut Ui<'_>, form: &mut Form, repo: &Repo, branches: &[&str]) -> boo
                     ui.checkbox(&mut options.no_ff, "即使可以快进，也创建合并提交");
                 });
             let (note, color) = if let Some(reason) = repo.status.merge_blocker(options.mode) {
-                (reason, RED)
+                (reason, palette.red)
             } else {
                 match options.mode {
-                    PullMode::FastForwardOnly => ("分支已分叉时停止拉取。", MUTED),
+                    PullMode::FastForwardOnly => ("分支已分叉时停止拉取。", palette.muted),
                     PullMode::Rebase => (
                         "变基会重写本地提交，自动贮藏并恢复已跟踪的修改，恢复后可能需要重新暂存。",
-                        RED,
+                        palette.red,
                     ),
                     PullMode::Merge if !options.commit && !options.no_ff => (
                         "快进时直接更新分支。若要在提交前检查结果，请同时勾选创建合并提交。",
-                        MUTED,
+                        palette.muted,
                     ),
-                    PullMode::Merge => ("发生冲突时，请解决冲突后再完成合并。", MUTED),
+                    PullMode::Merge => ("发生冲突时，请解决冲突后再完成合并。", palette.muted),
                 }
             };
             ui.text(note).text_color(color).w_fill().text_size(12);
@@ -238,15 +239,16 @@ fn pull(ui: &mut Ui<'_>, form: &mut Form, repo: &Repo, branches: &[&str]) -> boo
 }
 
 fn push(ui: &mut Ui<'_>, form: &mut Form, repo: &Repo, branches: &[&str]) {
+    let palette = colors(ui);
     ui.column()
         .w_fill()
-        .bg(WHITE)
-        .border(1, EDGE)
+        .bg(palette.background)
+        .border(1, palette.edge)
         .gap(0)
         .children(|ui| {
             ui.row()
                 .w_fill()
-                .bg(PANEL)
+                .bg(palette.panel)
                 .px(9)
                 .h(28)
                 .gap(8)
@@ -268,7 +270,11 @@ fn push(ui: &mut Ui<'_>, form: &mut Form, repo: &Repo, branches: &[&str]) {
                         .fill()
                         .px(9)
                         .gap(8)
-                        .bg(if i % 2 == 0 { WHITE } else { PANEL })
+                        .bg(if i % 2 == 0 {
+                            palette.background
+                        } else {
+                            palette.panel
+                        })
                         .children(|ui| {
                             ui.row().w(42).center().children(|ui| {
                                 ui.checkbox(&mut row.selected, "")
@@ -337,6 +343,7 @@ fn push_action(form: &Form, repo: &Repo, remote: &git::RemoteUrl) -> git::Result
 }
 
 pub(super) fn show(ui: &mut Ui<'_>, s: &mut State) {
+    let palette = colors(ui);
     let locked = s.locked();
     if !ui.is_dialog_open("network") {
         s.forms.network = None;
@@ -345,7 +352,7 @@ pub(super) fn show(ui: &mut Ui<'_>, s: &mut State) {
     let form = match &mut s.forms.network {
         Some(Dialog::Transfer(form)) => form,
         Some(Dialog::Compare(view)) => {
-            view.show(ui, s.editor.hide_numbers);
+            view.show(ui, &mut s.editor);
             return;
         }
         Some(Dialog::Delete(remote, target)) => {
@@ -355,7 +362,7 @@ pub(super) fn show(ui: &mut Ui<'_>, s: &mut State) {
                 ui.text(&remote.fetch).muted().selectable().w_fill();
                 ui.text(format_args!("预期提交  {}", git::short(&target.oid))).w_fill();
                 ui.text("将删除远端分支，其他协作者也会受到影响。本地分支会保留。远端版本变化时停止删除。")
-                    .text_color(RED).w_fill();
+                    .text_color(palette.red).w_fill();
                 if buttons(ui, "network", "确认删除", locked) {
                     job = Some(Job::Write(Action::DeleteRemote {
                         remote: remote.clone(),
@@ -420,7 +427,7 @@ pub(super) fn show(ui: &mut Ui<'_>, s: &mut State) {
             }
         });
         let Some(remote) = repo.urls.iter().find(|r| r.name == form.remote) else {
-            ui.text("请选择有效的远程仓库。").text_color(RED);
+            ui.text("请选择有效的远程仓库。").text_color(palette.red);
             return;
         };
         let prefix = format!("{}/", form.remote);
@@ -460,7 +467,7 @@ pub(super) fn show(ui: &mut Ui<'_>, s: &mut State) {
                 }
                 ui.checkbox(&mut form.force, "强制推送").disabled(!any);
                 if form.force {
-                    ui.text("远端版本变化时停止").text_color(RED);
+                    ui.text("远端版本变化时停止").text_color(palette.red);
                 }
                 blocked |= (!any && !form.tags) || repo.current().rebasing;
             } else if form.kind == Network::Pull {
@@ -506,7 +513,7 @@ pub(super) fn show(ui: &mut Ui<'_>, s: &mut State) {
         .children(|ui| {
             if let Some(Action::Push { branches, .. }) = &form.pending {
                 ui.text("这可能覆盖他人的提交。仅当远端仍是以下版本时才会更新。")
-                    .text_color(RED)
+                    .text_color(palette.red)
                     .w_fill();
                 for b in branches {
                     ui.text(format_args!(
@@ -530,6 +537,7 @@ pub(super) fn show(ui: &mut Ui<'_>, s: &mut State) {
 }
 
 fn address(ui: &mut Ui<'_>, form: &Form, repo: &Repo) {
+    let palette = colors(ui);
     if let Some(remote) = repo.urls.iter().find(|r| r.name == form.remote) {
         let address = if form.kind == Network::Push {
             &remote.push
@@ -540,8 +548,8 @@ fn address(ui: &mut Ui<'_>, form: &Form, repo: &Repo) {
             .h(26)
             .w_fill()
             .px(7)
-            .border(1, LINE)
-            .bg(WHITE)
+            .border(1, palette.line)
+            .bg(palette.background)
             .children(|ui| {
                 ui.text(address).w_fill().truncate().muted().selectable();
             });

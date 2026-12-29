@@ -35,14 +35,16 @@ impl Form {
     }
 
     fn remotes(&mut self, ui: &mut Ui<'_>) {
+        let palette = colors(ui);
         ui.text("远程仓库路径").font_medium();
-        ui.column().w_fill().border(1, LINE).gap(0).children(|ui| {
+        let list = ui.column().w_fill().border(1, palette.line).gap(0);
+        list.children(|ui| {
             ui.row()
                 .w_fill()
                 .h(25)
                 .px(10)
                 .gap(8)
-                .bg(PANEL)
+                .bg(palette.panel)
                 .children(|ui| {
                     ui.text("名称").w(136);
                     ui.text("路径").w_fill();
@@ -65,11 +67,11 @@ impl Form {
                             .px(10)
                             .gap(8)
                             .bg(if self.selected == Some(i) {
-                                HOVER
+                                palette.hover
                             } else {
-                                WHITE
+                                palette.background
                             })
-                            .hover(|r| r.bg(PANEL))
+                            .hover(|r| r.bg(palette.panel))
                             .children_with_response(|ui| {
                                 ui.text(&item.name).w(136).truncate();
                                 ui.text(&item.url).w_fill().truncate();
@@ -112,7 +114,7 @@ impl Form {
                 "确定后将移除 {count} 个远程及其本地跟踪引用。远端仓库会保留。"
             ))
             .w_fill()
-            .text_color(RED);
+            .text_color(palette.red);
         }
     }
 
@@ -138,6 +140,7 @@ impl Form {
     }
 
     fn editor(&mut self, ui: &mut Ui<'_>) {
+        let palette = colors(ui);
         let title = if self.selected.is_some() {
             "编辑远程仓库"
         } else {
@@ -159,7 +162,7 @@ impl Form {
                 .w_fill()
                 .muted();
             if !self.error.is_empty() {
-                ui.text(&self.error).w_fill().text_color(RED);
+                ui.text(&self.error).w_fill().text_color(palette.red);
             }
             ui.row().w_fill().justify_end().gap(7).children(|ui| {
                 if actions(ui, "remote-edit", "保存", false) {
@@ -184,6 +187,7 @@ impl Form {
 }
 
 pub(super) fn show(ui: &mut Ui<'_>, s: &mut State) {
+    let palette = colors(ui);
     let locked = s.locked();
     let Some(form) = &mut s.forms.repository else {
         return;
@@ -202,8 +206,8 @@ pub(super) fn show(ui: &mut Ui<'_>, s: &mut State) {
         ui.column()
             .w_fill()
             .min_h(232)
-            .bg(WHITE)
-            .border(1, EDGE)
+            .bg(palette.background)
+            .border(1, palette.edge)
             .p(9)
             .gap(7)
             .children(|ui| {
@@ -220,7 +224,7 @@ pub(super) fn show(ui: &mut Ui<'_>, s: &mut State) {
                 .disabled(locked)
                 .clicked()
             {
-                job = Some(Job::External(external::Open::Config));
+                job = Some(Job::External(external::Open::Config, s.repo.root.clone()));
             }
             ui.spacer();
             if actions(ui, "repository", "确定", locked) {

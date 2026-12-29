@@ -15,14 +15,7 @@ use std::{
 pub const WIDTH: f32 = 354.;
 const DOCK_MIN: f32 = WIDTH + 910.;
 
-pub fn same_path(a: &Path, b: &Path) -> bool {
-    a == b
-        || (cfg!(windows)
-            && a.components().count() == b.components().count()
-            && a.components()
-                .zip(b.components())
-                .all(|(x, y)| x.as_os_str().eq_ignore_ascii_case(y.as_os_str())))
-}
+pub use git::same_path;
 
 use git::StatusSummary as Summary;
 
@@ -178,10 +171,10 @@ impl Library {
             .map(|file| file.with_file_name("settings.toml"))
     }
 
-    pub fn tabs_file(&self) -> Option<PathBuf> {
+    pub fn workspaces_file(&self) -> Option<PathBuf> {
         self.file
             .as_ref()
-            .map(|file| file.with_file_name("tabs.txt"))
+            .map(|file| file.with_file_name("workspaces.toml"))
     }
 
     pub fn load(file: Option<PathBuf>) -> Self {
@@ -269,6 +262,20 @@ impl Library {
         }
         self.update(repo);
     }
+    pub fn forget(&mut self, path: &Path) {
+        if let Some(i) = self.entries.iter().position(|e| same_path(&e.root, path)) {
+            self.remove(i);
+        }
+    }
+    fn remove(&mut self, i: usize) {
+        let removed = self.entries.remove(i);
+        if let Some(scan) = &mut self.scan {
+            scan.pending.remove(&removed.root);
+        }
+        self.sorted.clear();
+        self.filter = None;
+        self.save();
+    }
     pub fn update(&mut self, repo: &Repo) {
         if let Some(e) = self
             .entries
@@ -300,7 +307,7 @@ impl Library {
     pub fn toggle_button(&mut self, ui: &mut Ui<'_>, icon: I, name: &str) {
         let mut t = ui.theme();
         t.foreground = WHITE;
-        t.muted = BLUE;
+        t.muted = colors::LIGHT.blue;
         t.control_height = 24.;
         t.spacing = 0.;
         ui.with_theme(t, |ui| {
@@ -421,13 +428,14 @@ impl Library {
         other: &[State],
         docked: bool,
     ) -> Option<PathBuf> {
+        let palette = colors(ui);
         self.collect_summaries(&current.repo.root);
         let mut visible = Vec::new();
         let mut open = None;
         let mut remove = None;
         let wide = ui.window_size().0 >= DOCK_MIN;
-        ui.row().w(WIDTH).h_fill().bg(PANEL).children(|ui| {
-            ui.column().w(1).h_fill().bg(LINE).children(|_| {});
+        ui.row().w(WIDTH).h_fill().bg(palette.panel).children(|ui| {
+            ui.column().w(1).h_fill().bg(palette.line).children(|_| {});
             ui.column().fill().px(12).py(10).gap(9).children(|ui| {
                 ui.row().w_fill().h(32).gap(3).children(|ui| {
                     ui.text("本地仓库").font_semibold().text_size(21);
@@ -435,11 +443,13 @@ impl Library {
                         .ml(5)
                         .px(7)
                         .h(19)
-                        .bg(HOVER)
+                        .bg(palette.hover)
                         .rounded(9)
                         .center()
                         .children(|ui| {
-                            ui.text(self.entries.len()).text_color(BLUE).text_size(12);
+                            ui.text(self.entries.len())
+                                .text_color(palette.blue)
+                                .text_size(12);
                         });
                     ui.spacer();
                     if ui
@@ -517,7 +527,7 @@ impl Library {
                 if self.save_error {
                     ui.text("无法保存仓库列表，请检查本地配置目录的写入权限。")
                         .w_fill()
-                        .text_color(RED);
+                        .text_color(palette.red);
                 }
                 if matches.is_empty() {
                     center(
@@ -548,8 +558,12 @@ impl Library {
                                     .px(7)
                                     .gap(9)
                                     .rounded(4)
-                                    .bg(if active { Color::hex(0xdcecff) } else { PANEL })
-                                    .hover(|u| u.bg(HOVER))
+                                    .bg(if active {
+                                        palette.shade(0xdcecff, 0x27476d)
+                                    } else {
+                                        palette.panel
+                                    })
+                                    .hover(|u| u.bg(palette.hover))
                                     .children_with_response(|ui| {
                                         repository(ui, entry, active, opened);
                                     });
@@ -594,13 +608,7 @@ impl Library {
         });
         self.summaries(ui, &current.repo.root, &visible, &current.settings);
         if let Some(i) = remove {
-            let removed = self.entries.remove(i);
-            if let Some(scan) = &mut self.scan {
-                scan.pending.remove(&removed.root);
-            }
-            self.sorted.clear();
-            self.filter = None;
-            self.save();
+            self.remove(i);
         }
         if open.is_some() && !docked {
             self.hide();
@@ -610,11 +618,16 @@ impl Library {
 }
 
 fn repository(ui: &mut Ui<'_>, entry: &Entry, active: bool, opened: bool) {
+    let palette = colors(ui);
     ui.row()
         .size(27, 27)
         .center()
         .rounded(14)
-        .bg(if active { BLUE } else { Color::hex(0x439bd3) })
+        .bg(if active {
+            colors::LIGHT.blue
+        } else {
+            Color::hex(0x439bd3)
+        })
         .children(|ui| {
             ui.icon(if opened { I::FolderOpen } else { I::Folder })
                 .size(17)
@@ -624,15 +637,15 @@ fn repository(ui: &mut Ui<'_>, entry: &Entry, active: bool, opened: bool) {
         ui.row().w_fill().gap(5).h(18).children(|ui| {
             ui.text(&entry.name)
                 .font_semibold()
-                .text_color(if active { BLUE } else { INK })
+                .text_color(if active { palette.blue } else { palette.ink })
                 .w_fill()
                 .truncate();
             if let Some(info) = &entry.status {
                 for (value, icon, color) in [
-                    (info.changes, I::Edit, Color::hex(0xc67b00)),
-                    (info.untracked, I::Help, VIOLET),
-                    (info.ahead, I::ArrowUp, TEAL),
-                    (info.behind, I::ArrowDown, BLUE),
+                    (info.changes, I::Edit, palette.shade(0xc67b00, 0xffbb59)),
+                    (info.untracked, I::Help, palette.violet),
+                    (info.ahead, I::ArrowUp, palette.teal),
+                    (info.behind, I::ArrowDown, palette.blue),
                 ] {
                     if value != 0 {
                         ui.row().gap(2).text_color(color).children(|ui| {
@@ -643,20 +656,20 @@ fn repository(ui: &mut Ui<'_>, entry: &Entry, active: bool, opened: bool) {
                 }
             }
             if active {
-                ui.icon(I::Check).size(14).text_color(BLUE);
+                ui.icon(I::Check).size(14).text_color(palette.blue);
             } else if opened {
-                ui.text("已打开").text_size(11).text_color(MUTED);
+                ui.text("已打开").text_size(11).text_color(palette.muted);
             }
         });
         ui.row().w_fill().gap(6).h(18).children(|ui| {
             if let Some(info) = &entry.status {
                 ui.row()
-                    .bg(Color::hex(0xe2edfc))
+                    .bg(palette.shade(0xe2edfc, 0x293e5a))
                     .px(4)
                     .h(17)
                     .rounded(3)
                     .gap(3)
-                    .text_color(BLUE)
+                    .text_color(palette.blue)
                     .children(|ui| {
                         ui.icon(I::GitBranch).size(12);
                         ui.text(&info.branch)
@@ -665,10 +678,10 @@ fn repository(ui: &mut Ui<'_>, entry: &Entry, active: bool, opened: bool) {
                             .when(info.branch.chars().count() > 13, |t| t.w(88).truncate());
                     });
             } else if entry.unavailable {
-                ui.text("暂不可用").text_size(11).text_color(RED);
+                ui.text("暂不可用").text_size(11).text_color(palette.red);
             }
             ui.text(entry.display_path())
-                .text_color(MUTED)
+                .text_color(palette.muted)
                 .text_size(11)
                 .w_fill()
                 .truncate();

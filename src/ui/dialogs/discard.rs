@@ -41,8 +41,9 @@ impl Form {
         ui: &mut Ui<'_>,
         files: &[File],
         height: f32,
-        show_spaces: bool,
+        editor: &mut composer::Editor,
     ) -> Option<Job> {
+        let palette = colors(ui);
         let view = self.index.view(files, &self.query, self.by_path);
         let can_select = |i: usize| files[i].can_discard() || files[i].code == '?';
         ui.row()
@@ -50,7 +51,7 @@ impl Form {
             .h(34)
             .px(8)
             .gap(9)
-            .bg(PANEL)
+            .bg(palette.panel)
             .children(|ui| {
                 let mut all = !view.rows.is_empty()
                     && view
@@ -121,9 +122,9 @@ impl Form {
                             .px(8)
                             .gap(6)
                             .bg(if self.preview == Some(i) {
-                                HOVER
+                                palette.hover
                             } else {
-                                WHITE
+                                palette.background
                             })
                             .children(|ui| {
                                 let mut selected = self.selected.contains(&i);
@@ -143,7 +144,7 @@ impl Form {
                                     .row()
                                     .fill()
                                     .gap(7)
-                                    .hover(|r| r.bg(HOVER))
+                                    .hover(|r| r.bg(palette.hover))
                                     .children_with_response(|ui| {
                                         changes::badge(ui, f.code);
                                         let name = if self.short {
@@ -153,7 +154,9 @@ impl Form {
                                         };
                                         ui.text(name).w_fill().truncate();
                                         if f.code == '?' {
-                                            ui.text("未跟踪").text_color(VIOLET).text_size(12);
+                                            ui.text("未跟踪")
+                                                .text_color(palette.violet)
+                                                .text_size(12);
                                         }
                                     });
                                 if r.clicked() {
@@ -164,18 +167,24 @@ impl Form {
                             });
                     });
             });
-            ui.column().w(1).h_fill().bg(LINE).children(|_| {});
+            ui.column().w(1).h_fill().bg(palette.line).children(|_| {});
             ui.column().fill().gap(0).children(|ui| {
                 if let Some(f) = self.preview.and_then(|i| files.get(i)) {
-                    ui.row().w_fill().h(25).px(8).bg(PANEL).children(|ui| {
-                        ui.text(&f.path).w_fill().truncate().font_medium();
-                        ui.text(format_args!("+{}", self.patch.adds))
-                            .text_color(TEAL);
-                        ui.text(format_args!("−{}", self.patch.dels))
-                            .text_color(RED);
-                    });
+                    ui.row()
+                        .w_fill()
+                        .h(25)
+                        .px(8)
+                        .bg(palette.panel)
+                        .children(|ui| {
+                            ui.text(&f.path).w_fill().truncate().font_medium();
+                            ui.text(format_args!("+{}", self.patch.adds))
+                                .text_color(palette.teal);
+                            ui.text(format_args!("−{}", self.patch.dels))
+                                .text_color(palette.red);
+                            editor.diff_mode.toggle(ui);
+                        });
                     if self.patch.note.is_empty() {
-                        changes::patch_view(ui, &f.path, f, &self.patch, false, show_spaces, None);
+                        changes::patch_view(ui, &f.path, f, &self.patch, editor, None, None);
                     } else {
                         center(ui, &self.patch.note);
                     }
@@ -188,6 +197,7 @@ impl Form {
     }
 
     fn confirm(&mut self, ui: &mut Ui<'_>, locked: bool) -> Option<Job> {
+        let palette = colors(ui);
         let plan = self.plan.as_ref()?;
         let confirm = ui
             .dialog("confirm-discard")
@@ -196,22 +206,22 @@ impl Form {
                 let untracked = plan.files().iter().filter(|f| f.code == '?').count();
                 if plan.reset() {
                     ui.text("将用 HEAD 恢复所有已跟踪的更改，暂存区和工作区的修改将永久丢失。")
-                        .text_color(RED)
+                        .text_color(palette.red)
                         .w_fill();
                 } else {
                     ui.text("选中文件的未暂存修改将永久丢失，已暂存的内容保留。")
-                        .text_color(RED)
+                        .text_color(palette.red)
                         .w_fill();
                 }
                 if plan.has_submodules() {
                     ui.text("子模块将检出对应提交，内部已跟踪的修改（含已暂存）将永久丢失，未跟踪文件保留。")
-                        .text_color(RED).w_fill();
+                        .text_color(palette.red).w_fill();
                 }
                 if untracked > 0 {
                     ui.text(format_args!(
                         "将永久删除 {untracked} 个未跟踪文件，Git 无法恢复这些文件。"
                     ))
-                    .text_color(RED)
+                    .text_color(palette.red)
                     .font_bold()
                     .w_fill();
                 }
@@ -230,9 +240,9 @@ impl Form {
                         };
                         ui.row().fill().gap(7).children(|ui| {
                             ui.text(label).w(50).text_color(if f.code == '?' {
-                                RED
+                                palette.red
                             } else {
-                                MUTED
+                                palette.muted
                             });
                             ui.text(f.label()).w_fill().truncate();
                         });
@@ -260,6 +270,7 @@ impl Form {
 }
 
 pub(super) fn show(ui: &mut Ui<'_>, s: &mut State) {
+    let palette = colors(ui);
     if !ui.is_dialog_open("discard-files") {
         s.forms.batch = None;
         return;
@@ -285,22 +296,22 @@ pub(super) fn show(ui: &mut Ui<'_>, s: &mut State) {
         } else {
             form.selected.is_empty()
         };
-        ui.column().w_fill().bg(WHITE).border(1, EDGE).gap(0).children(|ui| {
+        ui.column().w_fill().bg(palette.background).border(1, palette.edge).gap(0).children(|ui| {
             if reset {
                 ui.column().w_fill().p(19).gap(10).children(|ui| {
                     branch_line(ui, &status.head, "恢复到当前提交    ", format_args!("   {}", git::short(&status.head.oid)));
                     ui.text(format_args!("将重置 {} 项已暂存和 {tracked} 项未暂存的已跟踪更改。", status.staged.len()));
-                    ui.text("将丢失上述所有修改，包括已暂存的新文件。未跟踪文件和忽略的文件会保留。").w_fill().text_color(RED);
+                    ui.text("将丢失上述所有修改，包括已暂存的新文件。未跟踪文件和忽略的文件会保留。").w_fill().text_color(palette.red);
                 });
             } else {
-                job = form.files(ui, &status.work, (height - 320.).clamp(160., 286.), s.settings.show_spaces);
+                job = form.files(ui, &status.work, (height - 320.).clamp(160., 286.), &mut s.editor);
             }
             rule(ui);
             ui.row().w_fill().h(41).px(9).gap(7).children(|ui| {
                 if blocked {
-                    ui.text("请先解决冲突并完成合并或变基。").text_color(RED);
+                    ui.text("请先解决冲突并完成合并或变基。").text_color(palette.red);
                 } else if !reset {
-                    ui.text("恢复到暂存区版本。勾选的未跟踪文件将被删除。").text_color(MUTED).text_size(12);
+                    ui.text("恢复到暂存区版本。勾选的未跟踪文件将被删除。").text_color(palette.muted).text_size(12);
                 }
                 ui.spacer();
                 if actions(ui, "discard-files", if reset { "重置所有" } else { "丢弃更改" }, locked || empty || blocked) {

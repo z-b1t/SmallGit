@@ -53,7 +53,7 @@ impl Head {
         }
     }
 }
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct Status {
     pub head: Head,
     pub index_lock: Option<super::IndexLock>,

@@ -145,3 +145,143 @@ fn conflict_reveal_uses_native_path_as_one_argument() {
     assert!(external::reveal(&g, "../other").is_err());
     assert!(external::reveal(&g, "missing").is_err());
 }
+
+#[test]
+fn conflict_preview_resolves_blocks_inline_and_moves_to_the_next_file() {
+    let (tmp, g) = fixture();
+    let save = |text: &str| {
+        for path in ["a.txt", "b.txt"] {
+            fs::write(
+                g.root.join(path),
+                format!("first\nintro\ncontext\nstart\n{text}\n1\n2\n3\n4\n5\n6\n7\n8\n{text}\nend\nextra\nfooter\nlast\n"),
+            )
+            .unwrap();
+        }
+        g.read(&["add", "-A"]).unwrap();
+        g.read(&["commit", "-qm", text]).unwrap();
+    };
+    save("base");
+    g.read(&["switch", "-c", "topic"]).unwrap();
+    save("incoming");
+    g.read(&["switch", "main"]).unwrap();
+    save("current");
+    assert!(g.read(&["merge", "--no-edit", "topic"]).is_err());
+    let file = g.root.join("a.txt");
+    let original = fs::read_to_string(&file).unwrap();
+    let mut w = WindowTest {
+        app: Desktop::with_library(
+            Some(g.root.clone()),
+            library::Library::load(Some(tmp.0.join("recent.txt"))),
+        ),
+        ctx: Context::new(Theme {
+            motion: 0.,
+            ..theme()
+        }),
+        screen: Offscreen::new(1200., 800., 1.).unwrap(),
+    };
+    w.wait();
+    w.ctx.input.shortcuts.push(Shortcut::command('1'));
+    w.wait();
+    w.screenshot("conflict-preview");
+    w.control_rect(Role::Label, "剩余 2/2", 0);
+    assert!(
+        !w.ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some("手动编辑"))
+    );
+    assert!(
+        w.app
+            .state
+            .patch
+            .lines
+            .iter()
+            .any(|l| l.kind == '~' && l.text == "省略 2 行")
+    );
+    let lines = &w.app.state.patch.lines;
+    assert_eq!(lines.first().unwrap().text, "intro");
+    assert_eq!(lines.first().unwrap().old, Some(2));
+    assert_eq!(lines.last().unwrap().text, "footer");
+    w.click_control(Role::Button, "切换到双栏预览");
+    w.screenshot("conflict-split");
+    let left = w.control_rect(Role::Label, "current", 0);
+    let right = w.control_rect(Role::Label, "incoming", 0);
+    assert!(left.x0 < right.x0);
+    assert_eq!(left.y0, right.y0);
+    w.click_control(Role::Button, "差异显示设置");
+    w.click_control(Role::MenuItemCheckBox, "显示行号");
+    w.escape();
+    assert!(w.control_rect(Role::Label, "current", 0).x0 < left.x0);
+    let hidden = w.app.state.editor.hide_spaces;
+    w.click_control(Role::Button, "差异显示设置");
+    w.click_control(Role::MenuItemCheckBox, "显示空白字符");
+    w.escape();
+    assert_ne!(hidden, w.app.state.editor.hide_spaces);
+    w.click_control(Role::Button, "保留当前");
+    assert!(w.app.state.conflict_dirty());
+    w.click_control(Role::Button, "标记冲突已解决… a.txt");
+    assert!(w.app.state.forms.conflict.is_none());
+    assert!(w.app.state.conflict_dirty());
+    assert_eq!(fs::read_to_string(&file).unwrap(), original);
+    w.click_control(Role::Label, "b.txt");
+    w.click_control(Role::Button, "取消");
+    assert_eq!(w.app.state.selected_file().unwrap().path, "a.txt");
+    w.click_control(Role::Button, "切换到单栏预览");
+    let mut settings = (*w.app.state.settings).clone();
+    settings.context = 1;
+    w.app
+        .tabs
+        .apply_settings(&mut w.app.state, Arc::new(settings), false);
+    w.wait();
+    assert!(w.app.state.conflict_dirty());
+    assert!(
+        w.app
+            .state
+            .patch
+            .lines
+            .iter()
+            .any(|l| l.text == "省略 6 行")
+    );
+    w.click_control(Role::Button, "撤销");
+    assert!(!w.app.state.conflict_dirty());
+    w.click_control(Role::Button, "保留双方");
+    w.ctx.input.shortcuts.push(Shortcut::command('s'));
+    w.wait();
+    let saved = fs::read_to_string(&file).unwrap();
+    assert!(saved.starts_with("first\nintro\ncontext\nstart\ncurrent\nincoming\n1\n"));
+    assert_eq!(saved.matches("<<<<<<<").count(), 1);
+    assert_eq!(g.status().unwrap().conflicts, 2);
+    assert!(!w.app.state.conflict_dirty());
+    w.control_rect(Role::Label, "已保留双方", 0);
+    w.click_control(Role::Button, "撤销");
+    assert!(w.app.state.conflict_dirty());
+    w.click_control(Role::Button, "重置");
+    assert!(!w.app.state.conflict_dirty());
+    let lines = &w.app.state.patch.lines;
+    assert!(lines.iter().any(|l| l.kind == '<' && l.text == "current"));
+    assert!(lines.iter().any(|l| l.kind == '>' && l.text == "incoming"));
+    w.screenshot("conflict-resolved");
+    w.click_control(Role::Button, "保留传入");
+    w.click_control(Role::Button, "完成解决并暂存");
+    assert_eq!(
+        g.text(&["show", ":a.txt"]).unwrap(),
+        "first\nintro\ncontext\nstart\ncurrent\nincoming\n1\n2\n3\n4\n5\n6\n7\n8\nincoming\nend\nextra\nfooter\nlast"
+    );
+    assert_eq!(w.app.state.selected_file().unwrap().path, "b.txt");
+    w.click_control(Role::Button, "保留传入");
+    w.ctx.input.shortcuts.push(Shortcut::command('w'));
+    w.wait();
+    w.click_control(Role::Button, "取消");
+    assert!(w.app.state.conflict_dirty());
+    w.click_control(Role::Button, "重置");
+    assert!(!w.app.state.conflict_dirty());
+    w.click_control(Role::Button, "保留传入");
+    w.click_control(Role::Button, "保留当前");
+    w.click_control(Role::Button, "标记冲突已解决… b.txt");
+    assert_eq!(
+        g.text(&["show", ":b.txt"]).unwrap(),
+        "first\nintro\ncontext\nstart\nincoming\n1\n2\n3\n4\n5\n6\n7\n8\ncurrent\nend\nextra\nfooter\nlast"
+    );
+    assert_eq!(g.status().unwrap().conflicts, 0);
+}

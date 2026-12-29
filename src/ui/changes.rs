@@ -2,6 +2,36 @@ use super::*;
 use cpui::{Font, Rect, Sizing, TextDirection};
 use std::sync::Arc;
 
+pub(super) mod conflict;
+mod split;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub(super) enum DiffMode {
+    #[default]
+    Unified,
+    Split,
+}
+
+impl DiffMode {
+    pub(super) fn toggle(&mut self, ui: &mut Ui<'_>) {
+        let (icon, label, next) = match self {
+            Self::Unified => (I::SingleColumn, "切换到双栏预览", Self::Split),
+            Self::Split => (I::SplitView, "切换到单栏预览", Self::Unified),
+        };
+        if ui
+            .button(label)
+            .icon(icon)
+            .icon_only()
+            .small()
+            .ghost()
+            .tooltip(label)
+            .clicked()
+        {
+            *self = next;
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Details {
     pub info: git::CommitDetails,
@@ -180,20 +210,20 @@ impl State {
 
 fn status_style(code: char) -> Color {
     match code {
-        'A' => TEAL,
-        '?' => VIOLET,
-        'U' | 'D' => RED,
-        'R' | 'C' => BLUE,
+        'A' => colors::LIGHT.teal,
+        '?' => colors::LIGHT.violet,
+        'U' | 'D' => colors::LIGHT.red,
+        'R' | 'C' => colors::LIGHT.blue,
         _ => Color::hex(0xb66b00),
     }
 }
 pub(super) fn badge(ui: &mut Ui<'_>, code: char) {
     let (color, icon) = match code {
         'M' => (Color::hex(0xffa900), I::Edit),
-        'D' => (RED, I::Minus),
-        'A' => (TEAL, I::Plus),
+        'D' => (colors::LIGHT.red, I::Minus),
+        'A' => (colors::LIGHT.teal, I::Plus),
         '?' => (Color::hex(0x6750c8), I::Help),
-        'R' | 'C' => (BLUE, I::ArrowRight),
+        'R' | 'C' => (colors::LIGHT.blue, I::ArrowRight),
         _ => (status_style(code), I::FileDiff),
     };
     ui.row()
@@ -211,23 +241,27 @@ pub(super) fn badge(ui: &mut Ui<'_>, code: char) {
 }
 
 fn stage_button(ui: &mut Ui<'_>, file: &File, add: bool, label: &str) -> bool {
+    let palette = colors(ui);
     let mut theme = ui.theme();
     theme.control_height_sm = 16.;
     theme.font_size_sm = 13.;
     theme.radius = 3.;
-    theme.foreground = Color::hex(0x666666);
-    theme.muted = WHITE;
-    ui.row().bg(Color::hex(0xeeeeee)).rounded(3).children(|ui| {
-        ui.with_theme(theme, |ui| {
-            ui.button(format_args!("{label} {}", file.path))
-                .icon(if add { I::Plus } else { I::Minus })
-                .icon_only()
-                .tooltip(label)
-                .small()
-                .ghost()
-                .clicked()
+    theme.foreground = palette.shade(0x666666, 0xc0cede);
+    theme.muted = palette.background;
+    ui.row()
+        .bg(palette.shade(0xeeeeee, 0x303f53))
+        .rounded(3)
+        .children(|ui| {
+            ui.with_theme(theme, |ui| {
+                ui.button(format_args!("{label} {}", file.path))
+                    .icon(if add { I::Plus } else { I::Minus })
+                    .icon_only()
+                    .tooltip(label)
+                    .small()
+                    .ghost()
+                    .clicked()
+            })
         })
-    })
 }
 
 fn batch(ui: &mut Ui<'_>, s: &mut State, src: &Source, view: &FileView, chosen: Option<usize>) {
@@ -305,6 +339,7 @@ pub(super) fn open_submodule(ui: &mut Ui<'_>, s: &mut State, path: PathBuf) {
 }
 
 fn section(ui: &mut Ui<'_>, s: &mut State, source: Source) {
+    let palette = colors(ui);
     let count = s.list(&source).len();
     let editable = !matches!(source, Source::History { .. });
     let chosen = s
@@ -325,7 +360,7 @@ fn section(ui: &mut Ui<'_>, s: &mut State, source: Source) {
             .h(28)
             .px(5)
             .gap(7)
-            .bg(composer::BAR)
+            .bg(palette.bar)
             .children(|ui| {
                 ui.text(format_args!("{title}  （{rows} 文件）"))
                     .text_size(12)
@@ -338,7 +373,7 @@ fn section(ui: &mut Ui<'_>, s: &mut State, source: Source) {
     }
     if rows == 0 {
         match (count, editable) {
-            (0, true) => ui.column().fill().bg(WHITE).children(|_| {}),
+            (0, true) => ui.column().fill().bg(palette.background).children(|_| {}),
             (0, false) if s.busy() && s.tab_target().is_none() => center(ui, "正在读取…"),
             (0, false) => center(ui, "该提交未更改文件"),
             _ => center(ui, "没有匹配的文件"),
@@ -368,14 +403,14 @@ fn section(ui: &mut Ui<'_>, s: &mut State, source: Source) {
             .pr(6)
             .gap(4)
             .bg(match (editable, selected) {
-                (_, false) => WHITE,
-                (true, true) => Color::hex(0xeeeeee),
-                (false, true) => Color::hex(0xcbe8f6),
+                (_, false) => palette.background,
+                (true, true) => palette.shade(0xeeeeee, 0x303f53),
+                (false, true) => palette.shade(0xcbe8f6, 0x244d68),
             })
             .when(!editable && selected, |r| {
                 r.px(3).border(1, Color::hex(0x26a0da))
             })
-            .when(!selected, |r| r.hover(|t| t.bg(HOVER)))
+            .when(!selected, |r| r.hover(|t| t.bg(palette.hover)))
             .children(|ui| {
                 let (_, r) = ui.key(f, |ui| {
                     ui.row()
@@ -483,6 +518,11 @@ fn section(ui: &mut Ui<'_>, s: &mut State, source: Source) {
                 }
             });
     });
+    if let Some(i) = stage
+        && s.list(&source)[i].code == 'U'
+    {
+        conflict = Some((s.list(&source)[i].path.clone(), git::ConflictOp::Resolve));
+    }
     if let Some(file) = reverse {
         s.forms.reverse = Some(Action::Reverse {
             source,
@@ -499,22 +539,30 @@ fn section(ui: &mut Ui<'_>, s: &mut State, source: Source) {
     if let Some(tool) = external {
         external::open(ui, s, tool);
     } else if let Some((path, op)) = conflict {
+        if op == git::ConflictOp::Resolve
+            && let Some(editor) = &s.conflict
+            && editor.preview.path() == path
+        {
+            if !editor.ready() {
+                ui.toast("请先在预览中完成所有冲突块的处理。");
+                return;
+            }
+            if s.conflict_dirty() {
+                s.save_conflict(true);
+                return;
+            }
+        }
         s.request(Job::InspectConflict(s.repo.status.clone(), path, op));
     } else if let Some(i) = discard {
         s.request(Job::Inspect(s.list(&source)[i].clone()));
     } else if let Some(i) = stage {
         let f = s.list(&source)[i].clone();
-        if f.code == 'U' {
-            s.request(Job::InspectConflict(
-                s.repo.status.clone(),
-                f.path,
-                git::ConflictOp::Resolve,
-            ));
-        } else {
+        if !s.conflict_dirty() {
+            s.conflict = None;
             s.selected = Some((source, i));
             s.patch = Patch::note("正在更新暂存区…");
-            s.request(Job::Write(Action::Stage { file: Some(f), add }));
         }
+        s.request(Job::Write(Action::Stage { file: Some(f), add }));
     } else if let Some(i) = clicked {
         if editable
             && let Some(prior) = chosen
@@ -603,9 +651,10 @@ fn commit_info(ui: &mut Ui<'_>, repo: &Repo, commit: &git::Commit, info: &git::C
 }
 
 fn author_icon(ui: &mut Ui<'_>, email: &str) {
+    let palette = colors(ui);
     ui.column()
         .size(40, 42)
-        .border(1, GUTTER)
+        .border(1, palette.gutter)
         .center()
         .children(|ui| {
             ui.canvas(36, 36).pointer_events_none().paint(|p| {
@@ -623,12 +672,17 @@ fn author_icon(ui: &mut Ui<'_>, email: &str) {
                             .close();
                     }
                 }
-                p.fill_path(&tiles, cpui::FillRule::NonZero, Color::hex(0x6453da));
+                p.fill_path(
+                    &tiles,
+                    cpui::FillRule::NonZero,
+                    palette.shade(0x6453da, 0xa197ff),
+                );
             });
         });
 }
 
 fn commit_files(ui: &mut Ui<'_>, s: &mut State, i: usize) {
+    let palette = colors(ui);
     let details = &mut s.details;
     let mut filtered = false;
     ui.row()
@@ -636,7 +690,7 @@ fn commit_files(ui: &mut Ui<'_>, s: &mut State, i: usize) {
         .h(28)
         .px(2)
         .gap(2)
-        .bg(composer::BAR)
+        .bg(palette.bar)
         .children(|ui| {
             composer::file_menus(ui, &mut details.by_path, &mut details.short_paths, true);
             if details.searching {
@@ -673,9 +727,9 @@ fn commit_files(ui: &mut Ui<'_>, s: &mut State, i: usize) {
                 filtered = true;
             }
         });
-    ui.row().w_fill().h(1).bg(EDGE).children(|_| {});
-    let commit = &s.repo.log[i];
-    let info = &details.info;
+    ui.row().w_fill().h(1).bg(palette.divider).children(|_| {});
+    let commit = &s.log()[i];
+    let info = &s.details.info;
     ui.key(&commit.oid, |ui| {
         ui.scroll().fill().children(|ui| {
             ui.column()
@@ -695,7 +749,7 @@ fn commit_files(ui: &mut Ui<'_>, s: &mut State, i: usize) {
                 });
         });
     });
-    ui.row().w_fill().h(1).bg(EDGE).children(|_| {});
+    ui.row().w_fill().h(1).bg(palette.divider).children(|_| {});
     if let Some(src) = s.history_source() {
         if filtered {
             let view = s.file_view(&src);
@@ -710,9 +764,6 @@ fn commit_files(ui: &mut Ui<'_>, s: &mut State, i: usize) {
     }
 }
 
-const EDGE: Color = Color::hex(0xcccccc);
-const CODE: Color = Color::hex(0x333333);
-const GUTTER: Color = Color::hex(0x999999);
 const CODE_SIZE: f32 = 11.;
 const LINE_HEIGHT: f32 = 13.;
 const NUMBER_WIDTH: f32 = 30.;
@@ -727,13 +778,14 @@ fn hunk_header(
     gutter: f32,
     source: Option<&Source>,
 ) -> Option<Action> {
+    let palette = colors(ui);
     let divider = |ui: &mut Ui<'_>| {
         if gutter > 0. {
             ui.column()
                 .ml(gutter - 1.)
                 .w(1)
                 .h_fill()
-                .bg(EDGE)
+                .bg(palette.divider)
                 .children(|_| {});
         }
     };
@@ -743,47 +795,64 @@ fn hunk_header(
             _ => 26,
         };
         ui.row().w_fill().h(gap).children(divider);
-        ui.row().w_fill().h(1).bg(EDGE).children(|_| {});
+        ui.row().w_fill().h(1).bg(palette.divider).children(|_| {});
     }
     let action = ui.row().w_fill().h(26).pr(4).gap(4).children(|ui| {
         divider(ui);
-        let n = patch.headers.partition_point(|&header| header <= row);
-        if let Some(source) = source
-            && let Some(hunk) = patch.hunk(file, n)
-        {
-            ui.text(hunk.label())
-                .text_color(GUTTER)
-                .text_size(11)
-                .w_fill()
-                .truncate();
-            if matches!(source, Source::History { .. }) {
-                return ui
-                    .button("回滚区块")
-                    .w(78)
-                    .outline()
-                    .small()
-                    .clicked()
-                    .then(|| Action::Reverse {
-                        source: source.clone(),
-                        file: hunk.file,
-                        hunk: Some(n),
-                    });
-            }
-            return hunk_actions(ui, &hunk, *source == Source::Index)
-                .map(|op| Action::Hunk(op, hunk));
-        }
-        ui.text(format_args!("块 {n}   {}", patch.lines[row].text))
-            .text_size(11)
-            .text_color(GUTTER)
-            .w_fill()
-            .truncate();
-        if source.is_some() {
-            ui.text("请按文件操作").text_size(11).text_color(GUTTER);
-        }
-        None
+        hunk_controls(ui, file, patch, row, source)
     });
-    ui.row().w_fill().h(1).bg(EDGE).children(|_| {});
+    ui.row().w_fill().h(1).bg(palette.divider).children(|_| {});
     action
+}
+
+fn hunk_controls(
+    ui: &mut Ui<'_>,
+    file: &File,
+    patch: &Patch,
+    row: usize,
+    source: Option<&Source>,
+) -> Option<Action> {
+    let palette = colors(ui);
+    let n = patch.headers.partition_point(|&header| header <= row);
+    if let Some(source) = source
+        && let Some(hunk) = patch.hunk(file, n)
+    {
+        match source {
+            Source::Work if ui.available_width() < 205. => ui.spacer(),
+            _ => {
+                ui.text(hunk.label())
+                    .text_color(palette.gutter)
+                    .text_size(11)
+                    .w_fill()
+                    .truncate();
+            }
+        }
+        if matches!(source, Source::History { .. }) {
+            return ui
+                .button("回滚区块")
+                .w(78)
+                .outline()
+                .small()
+                .clicked()
+                .then(|| Action::Reverse {
+                    source: source.clone(),
+                    file: hunk.file,
+                    hunk: Some(n),
+                });
+        }
+        return hunk_actions(ui, &hunk, *source == Source::Index).map(|op| Action::Hunk(op, hunk));
+    }
+    ui.text(format_args!("块 {n}   {}", patch.lines[row].text))
+        .text_size(11)
+        .text_color(palette.gutter)
+        .w_fill()
+        .truncate();
+    if source.is_some() {
+        ui.text("请按文件操作")
+            .text_size(11)
+            .text_color(palette.gutter);
+    }
+    None
 }
 
 fn hunk_actions(ui: &mut Ui<'_>, hunk: &git::Hunk, staged: bool) -> Option<git::HunkOp> {
@@ -796,18 +865,33 @@ fn hunk_actions(ui: &mut Ui<'_>, hunk: &git::Hunk, staged: bool) -> Option<git::
             .clicked()
             .then_some(HunkOp::Unstage);
     }
-    let stage = ui.button("暂存区块").w(67).outline().small().clicked();
-    if hunk.file.can_discard() && ui.button("丢弃区块").w(77).outline().small().clicked() {
+    let width = ((ui.available_width() - 8.) * 0.5).floor();
+    let stage = ui
+        .button("暂存区块")
+        .w(width.min(67.))
+        .outline()
+        .small()
+        .clicked();
+    if hunk.file.can_discard()
+        && ui
+            .button("丢弃区块")
+            .w(width.min(77.))
+            .outline()
+            .small()
+            .clicked()
+    {
         return Some(HunkOp::Discard);
     }
     stage.then_some(HunkOp::Stage)
 }
 
 fn diff(ui: &mut Ui<'_>, s: &mut State) {
+    let palette = colors(ui);
     let editable = s.commit.is_none();
+    let mut mode = s.editor.diff_mode;
     let mut hide_numbers = s.editor.hide_numbers;
     let mut show_spaces = !s.editor.hide_spaces;
-    let Some(f) = s.selected_file() else {
+    let Some(f) = s.selected_file().cloned() else {
         center(
             ui,
             if s.busy() && s.tab_target().is_none() {
@@ -822,15 +906,24 @@ fn diff(ui: &mut Ui<'_>, s: &mut State) {
         );
         return;
     };
+    let merging = editable && f.code == 'U' && !f.submodule;
     let patch = &s.patch;
     if s.settings.ignore_space {
-        ui.row().w_fill().h(22).px(8).bg(HOVER).children(|ui| {
-            ui.text("已忽略空白变化，整文件操作仍包含全部改动。关闭此设置后可操作区块。")
+        ui.row()
+            .w_fill()
+            .h(22)
+            .px(8)
+            .bg(palette.hover)
+            .children(|ui| {
+                ui.text(match merging {
+                    true => "已忽略空白变化，保留操作仍使用原文。",
+                    false => "已忽略空白变化，整文件操作仍包含全部改动。关闭此设置后可操作区块。",
+                })
                 .text_size(12)
-                .text_color(BLUE)
+                .text_color(palette.blue)
                 .w_fill()
                 .truncate();
-        });
+            });
     }
     let bar = match patch.lines.is_empty() {
         true => 0.,
@@ -842,18 +935,37 @@ fn diff(ui: &mut Ui<'_>, s: &mut State) {
         .pl(3)
         .pr(4. + bar)
         .gap(6)
-        .bg(composer::BAR)
+        .bg(palette.bar)
         .children(|ui| {
             badge(ui, f.code);
             ui.text(&f.path)
                 .w_fill()
                 .truncate()
-                .text_color(CODE)
+                .text_color(palette.code)
                 .text_size(11)
                 .selectable();
+            if let Some(editor) = &mut s.conflict
+                && !editor.preview.blocks.is_empty()
+            {
+                editor.navigation(ui);
+            }
+            if !merging
+                && mode == DiffMode::Split
+                && patch.note.is_empty()
+                && ui.available_width() >= 440.
+            {
+                ui.text(format_args!("+{}", patch.adds))
+                    .text_size(11)
+                    .text_color(palette.teal);
+                ui.text(format_args!("−{}", patch.dels))
+                    .text_size(11)
+                    .text_color(palette.red);
+            }
+            mode.toggle(ui);
             let more = ui
                 .button("")
                 .icon(I::More)
+                .ml(SCROLLBAR - bar)
                 .w(26)
                 .ghost()
                 .small()
@@ -873,7 +985,7 @@ fn diff(ui: &mut Ui<'_>, s: &mut State) {
                 {
                     let mut data = String::new();
                     for l in &patch.lines {
-                        if l.kind != '@' {
+                        if !matches!(l.kind, '@' | '!' | '~') {
                             data.push(l.kind);
                         }
                         data.push_str(&l.text);
@@ -900,7 +1012,21 @@ fn diff(ui: &mut Ui<'_>, s: &mut State) {
                 }
             });
         });
-    ui.row().w_fill().h(1).bg(EDGE).children(|_| {});
+    ui.row().w_fill().h(1).bg(palette.divider).children(|_| {});
+    if mode != s.editor.diff_mode
+        && let Some(editor) = &mut s.conflict
+    {
+        editor.jump = !editor.preview.blocks.is_empty();
+    }
+    s.editor.diff_mode = mode;
+    s.editor.hide_numbers = hide_numbers;
+    s.editor.hide_spaces = !show_spaces;
+    if merging && s.repo.current().rebasing {
+        ui.text("变基中 · 当前为变基目标及已重放内容，传入为正在重放的提交")
+            .text_size(11)
+            .w_fill()
+            .muted();
+    }
     if f.submodule && f.code != 'D' {
         let open = ui.row().w_fill().h(34).px(8).gap(8).children(|ui| {
             let clicked = ui.button("打开子仓库").small().clicked();
@@ -916,28 +1042,29 @@ fn diff(ui: &mut Ui<'_>, s: &mut State) {
             return;
         }
     }
-    if !patch.note.is_empty() {
-        center(ui, &patch.note);
-        s.editor.hide_numbers = hide_numbers;
-        s.editor.hide_spaces = !show_spaces;
+    let operation = match patch.note.is_empty() {
+        false => {
+            center(ui, &patch.note);
+            None
+        }
+        true => patch_view(
+            ui,
+            (
+                &f.path,
+                &s.commit,
+                s.selected.as_ref().map(|v| matches!(v.0, Source::Index)),
+            ),
+            &f,
+            patch,
+            &s.editor,
+            s.selected.as_ref().map(|(source, _)| source),
+            s.conflict.as_deref_mut(),
+        ),
+    };
+    if merging {
+        conflict::footer(ui, s);
         return;
     }
-    let key = (
-        &f.path,
-        &s.commit,
-        s.selected.as_ref().map(|v| matches!(v.0, Source::Index)),
-    );
-    let operation = patch_view(
-        ui,
-        key,
-        f,
-        patch,
-        hide_numbers,
-        show_spaces,
-        s.selected.as_ref().map(|(source, _)| source),
-    );
-    s.editor.hide_numbers = hide_numbers;
-    s.editor.hide_spaces = !show_spaces;
     match operation {
         Some(Action::Hunk(git::HunkOp::Discard, hunk)) => {
             s.editor.discard = Some(hunk);
@@ -960,10 +1087,19 @@ pub(super) fn code_line(
     show_spaces: bool,
     skip: f32,
 ) {
+    let palette = colors(ui);
     let bg = match kind {
-        '+' => Color::hex(0xddffdd),
-        '-' => Color::hex(0xfee8e9),
-        _ => WHITE,
+        '+' | '<' => palette.addition,
+        '-' => palette.deletion,
+        '>' => palette.hover,
+        '|' | '~' => palette.panel,
+        _ => palette.background,
+    };
+    let foreground = match kind {
+        '<' => palette.shade(0x006845, 0x87e8b0),
+        '>' => palette.blue,
+        '|' | '~' => palette.muted,
+        _ => palette.code,
     };
     ui.row()
         .w_fill()
@@ -972,20 +1108,28 @@ pub(super) fn code_line(
         .font(CODE_FONT)
         .text_size(CODE_SIZE)
         .line_height(LINE_HEIGHT)
-        .text_color(CODE)
+        .text_color(foreground)
         .children(|ui| {
             if let Some(numbers) = numbers {
                 for number in numbers {
                     ui.text(number.map(|n| n.to_string()).unwrap_or_default())
                         .w(NUMBER_WIDTH)
-                        .text_color(GUTTER);
+                        .text_color(palette.gutter);
                 }
-                ui.column().w(1).h_fill().bg(EDGE).children(|_| {});
+                ui.column()
+                    .w(1)
+                    .h_fill()
+                    .bg(palette.divider)
+                    .children(|_| {});
             }
             let font = Font::new(CODE_FONT, ui.theme().text_size(CODE_SIZE));
             let cell = ui.font_system().metrics(font).cell;
             let start = 3. * cell + skip;
             ui.stack().fill().bg(bg).children(|ui| {
+                if kind == '~' {
+                    ui.text(text).ml(cell).truncate();
+                    return;
+                }
                 ui.text(kind).ml(cell);
                 ui.text(text).ml(start).truncate().selectable();
                 if !show_spaces {
@@ -995,7 +1139,7 @@ pub(super) fn code_line(
                 ui.canvas(Sizing::FILL, Sizing::FILL)
                     .pointer_events_none()
                     .paint(|p| {
-                        let color = bg.mix(CODE, 0.22);
+                        let color = bg.mix(palette.code, 0.22);
                         let mut dot = |x| p.rounded(Rect::new(x - 1., 6., 2., 2.), 1., color);
                         dot(cell * 0.5);
                         if kind == ' ' {
@@ -1012,22 +1156,37 @@ pub(super) fn code_line(
         });
 }
 
+fn visible_text(text: &str, offset: f32, cell: f32, width: f32) -> (&str, f32) {
+    if text.len() <= 1024 || !text.is_ascii() {
+        return (text, 0.);
+    }
+    let first = ((offset / cell) as usize)
+        .saturating_sub(48)
+        .min(text.len());
+    let end = (first + (width / cell).ceil() as usize + 80).min(text.len());
+    (&text[first..end], first as f32 * cell)
+}
+
 pub(super) fn patch_view(
     ui: &mut Ui<'_>,
     key: impl std::hash::Hash,
     f: &File,
     patch: &Patch,
-    hide_numbers: bool,
-    show_spaces: bool,
+    editor: &composer::Editor,
     source: Option<&Source>,
+    mut conflict: Option<&mut conflict::Editor>,
 ) -> Option<Action> {
     let mut operation = None;
     let bar = ui.local("diff-bar", f32::default);
-    let next_bar = ui.key(key, |ui| {
+    let next_bar = ui.key((key, editor.diff_mode), |ui| {
+        if editor.diff_mode == DiffMode::Split {
+            operation = split::show(ui, f, patch, editor, source, conflict);
+            return SCROLLBAR;
+        }
         let view_width = ui.available_width().max(260.) - bar;
         let font = Font::new(CODE_FONT, ui.theme().text_size(CODE_SIZE));
         let cell = ui.font_system().metrics(font).cell;
-        let gutter = match hide_numbers {
+        let gutter = match editor.hide_numbers {
             true => 0.,
             false => GUTTER_WIDTH,
         };
@@ -1042,6 +1201,16 @@ pub(super) fn patch_view(
                         .fill()
                         .show(|ui, i| {
                             let line = &patch.lines[i];
+                            if line.kind == '!' {
+                                ui.column()
+                                    .offset(offset, 0)
+                                    .w(view_width)
+                                    .gap(0)
+                                    .children(|ui| {
+                                        conflict.as_deref_mut().unwrap().header(ui, patch, i);
+                                    });
+                                return;
+                            }
                             if line.kind == '@' {
                                 let action =
                                     ui.column().offset(offset, 0).w(view_width).gap(0).children(
@@ -1052,28 +1221,16 @@ pub(super) fn patch_view(
                                 }
                                 return;
                             }
-                            let numbers = (!hide_numbers).then_some([line.old, line.new]);
-                            let body = &line.text;
-                            if body.len() > 1024 && body.is_ascii() {
-                                let first = ((offset / cell) as usize)
-                                    .saturating_sub(48)
-                                    .min(body.len());
-                                let end = (first + (view_width / cell).ceil() as usize + 80)
-                                    .min(body.len());
-                                code_line(
-                                    ui,
-                                    numbers,
-                                    line.kind,
-                                    &body[first..end],
-                                    show_spaces,
-                                    first as f32 * cell,
-                                );
-                                return;
-                            }
-                            code_line(ui, numbers, line.kind, body, show_spaces, 0.);
+                            let numbers = (!editor.hide_numbers).then_some([line.old, line.new]);
+                            let (body, skip) = visible_text(&line.text, offset, cell, view_width);
+                            code_line(ui, numbers, line.kind, body, !editor.hide_spaces, skip);
                         })
                 })
             });
+        if let Some(row) = conflict.and_then(|e| e.jump_row(patch)) {
+            ui.set_top_row(&list, row.saturating_sub(1), 0.);
+            ui.set_scroll_offset_x(&scroll, 0.);
+        }
         // Keep the action buttons in the viewport when scrolling long code lines.
         let x = ui.scroll_metrics_x(&scroll).unwrap_or_default();
         if x.offset != offset {
@@ -1108,20 +1265,22 @@ pub fn staging(ui: &mut Ui<'_>, s: &mut State, width: &mut f32, height: &mut f32
 }
 
 fn preview(ui: &mut Ui<'_>, s: &mut State) {
+    let palette = colors(ui);
     let theme = Theme {
         control_height_sm: 22.,
         font_size_sm: 11.,
         radius: 0.,
         spacing: 4.,
-        foreground: CODE,
-        surface: Color::hex(0xe1e1e1),
-        border_strong: Color::hex(0xadadad),
+        foreground: palette.code,
+        surface: palette.shade(0xe1e1e1, 0x324055),
+        border_strong: palette.shade(0xadadad, 0x637892),
         ..ui.theme()
     };
     ui.with_theme(theme, |ui| diff(ui, s));
 }
 
 pub fn commit_details(ui: &mut Ui<'_>, s: &mut State, index: usize, ratio: &mut f32) {
+    let palette = colors(ui);
     let available = ui.available_width() - SPLITTER;
     let mut width = available * *ratio;
     ui.resizable(&mut width)
@@ -1132,8 +1291,8 @@ pub fn commit_details(ui: &mut Ui<'_>, s: &mut State, index: usize, ratio: &mut 
                 control_height_sm: 23.,
                 font_size_sm: 12.,
                 radius: 0.,
-                surface: Color::hex(0xe5e5e5),
-                border_strong: Color::hex(0xadadad),
+                surface: palette.shade(0xe5e5e5, 0x324055),
+                border_strong: palette.shade(0xadadad, 0x637892),
                 ..ui.theme()
             };
             ui.with_theme(theme, |ui| commit_files(ui, s, index));

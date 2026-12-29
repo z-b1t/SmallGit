@@ -12,14 +12,85 @@ fn history_window(tmp: &Fixture, g: &Git) -> WindowTest {
 }
 
 #[test]
+fn search_all_commits_and_open_matching_files() {
+    let (tmp, g) = fixture();
+    prepare(&g);
+    let mut w = history_window(&tmp, &g);
+    w.click_control(Role::Label, "添加游戏存档与自动保存");
+    let selected = w.app.state.commit;
+    w.click_control(Role::Label, "搜索");
+    assert!(w.app.state.log().is_empty());
+    assert!(w.app.state.commit.is_none());
+    assert!(w.app.state.search.due.is_none());
+    w.screenshot("search-empty");
+    let search = |w: &mut WindowTest, query: &str| {
+        w.ctx.input.shortcuts.push(Shortcut::command('f'));
+        w.frame();
+        w.ctx.input.text.push_str(query);
+        w.frame();
+        w.ctx.input.keys.push(Key::Enter);
+        w.wait();
+    };
+    search(&mut w, "   ");
+    assert!(w.app.state.log().is_empty());
+    search(&mut w, "config.JSON");
+    assert_eq!(w.app.state.log().len(), 2);
+    assert_eq!(
+        w.app.state.selected_file().unwrap().path,
+        "Assets/Config.json"
+    );
+    assert_eq!(w.app.state.details.info.message.trim(), "设置游戏目标帧率");
+    w.screenshot("search-files");
+    w.ctx.input.keys.push(Key::SelectAll);
+    w.frame();
+    w.ctx.input.keys.push(Key::Backspace);
+    w.wait();
+    assert!(w.app.state.log().is_empty());
+    assert!(w.app.state.search.due.is_none());
+    assert!(w.app.state.commit.is_none() && w.app.state.files.is_empty());
+    assert!(w.app.state.patch.lines.is_empty());
+    w.click_control(Role::ComboBox, "搜索范围");
+    w.settle();
+    w.click_control(Role::ListBoxOption, "提交信息");
+    assert!(w.app.state.log().is_empty());
+    search(&mut w, "背包");
+    assert_eq!(w.app.state.log().len(), 2);
+    w.click_control(Role::ComboBox, "搜索范围");
+    w.settle();
+    w.click_control(Role::ListBoxOption, "作者");
+    search(&mut w, "用户 b");
+    assert_eq!(w.app.state.log().len(), 2);
+    w.click_control(Role::Button, "搜索日期范围");
+    w.settle();
+    let today = cpui::Date::today().to_string();
+    w.click_control(Role::Button, &today);
+    w.click_control(Role::Button, &today);
+    w.settle();
+    assert_eq!(w.app.state.log().len(), 2);
+    w.screenshot("search-author");
+    w.click_control(Role::Button, "搜索日期范围");
+    w.settle();
+    w.click_control(Role::Button, "清除日期筛选");
+    w.click_control(Role::Label, "提交历史");
+    assert_eq!(w.app.state.commit, selected);
+    assert_eq!(w.app.state.log().len(), 10);
+    w.click_control(Role::Label, "搜索");
+    assert!(w.app.state.log().is_empty());
+}
+
+#[test]
 fn history_appends_one_page_each_time_the_list_reaches_the_end() {
     let (tmp, g) = fixture();
     let total = git::PAGE * 2 + 5;
     let mut data = String::new();
     for n in 0..total {
         let msg = format!("提交 {n}");
+        let author = match n {
+            100 => "Alice",
+            _ => "Test",
+        };
         data.push_str(&format!(
-            "commit refs/heads/main\ncommitter Test <test@example.invalid> {} +0000\ndata {}\n{msg}\n\n",
+            "commit refs/heads/main\ncommitter {author} <test@example.invalid> {} +0000\ndata {}\n{msg}\n\n",
             1700000000 + n, msg.len()
         ));
     }
@@ -40,20 +111,190 @@ fn history_appends_one_page_each_time_the_list_reaches_the_end() {
         assert_eq!(w.app.state.commit, Some(0));
     }
     assert!(!w.app.state.repo.more);
+    w.ctx.input.shortcuts.push(Shortcut::command('f'));
+    w.frame();
+    w.ctx.input.text.push_str("提交 100");
+    w.wait();
+    assert_eq!(w.app.state.commit, Some(total - 101));
+    assert_eq!(w.app.state.history_rows.len(), total);
+    w.control_rect(Role::Label, "提交 100", 0);
 
     let mut w = history_window(&tmp, &g);
-    w.app.state.query = "提交 100".into();
+    w.ctx.input.shortcuts.push(Shortcut::command('3'));
+    w.wait();
+    w.ctx.input.text.push_str("提交");
+    w.frame();
+    w.ctx.input.keys.push(Key::Enter);
+    w.wait();
+    assert_eq!(w.app.state.log().len(), git::PAGE);
+    w.ctx.input.pointer = Some((600., 230.));
+    w.ctx.input.scroll = 20000.;
+    w.wait();
+    assert_eq!(w.app.state.log().len(), git::PAGE * 2);
+    assert_eq!(w.app.state.log()[git::PAGE].subject, "提交 204");
+    w.ctx.input.keys.push(Key::SelectAll);
+    w.frame();
+    w.ctx.input.text.push_str("Alice");
+    w.frame();
+    w.ctx.input.keys.push(Key::Enter);
+    w.wait();
+    assert_eq!(w.app.state.log().len(), 1);
+    assert_eq!(w.app.state.log()[0].subject, "提交 100");
+    w.ctx.input.shortcuts.push(Shortcut::command('2'));
+    w.wait();
+    w.app.state.filter.selected_authors.insert("Alice".into());
     w.app.state.reindex();
+    w.ctx.input.shortcuts.push(Shortcut::command('f'));
+    w.frame();
+    w.ctx.input.text.push_str("提交 100");
     w.ctx.input.pointer = Some((600., 230.));
     w.wait();
-    assert!(w.app.state.matches.is_empty());
+    assert!(w.app.state.history_rows.is_empty());
+    assert!(w.app.state.find.hits.is_empty());
     assert_eq!(w.app.state.repo.log.len(), git::PAGE);
     for count in [git::PAGE * 2, total] {
         w.ctx.input.scroll = 100.;
         w.wait();
         assert_eq!(w.app.state.repo.log.len(), count);
-        assert_eq!(w.app.state.matches.len(), 1);
+        assert_eq!(w.app.state.history_rows.len(), 1);
+        assert_eq!(w.app.state.find.hits, w.app.state.history_rows);
     }
+}
+
+#[test]
+fn history_find_navigates_without_filtering_and_respects_author_and_dates() {
+    let (tmp, g) = fixture();
+    let today = cpui::Date::today();
+    let first = cpui::Date::new(today.year(), today.month(), 1).unwrap();
+    let days = cpui::Date::new(1970, 1, 1).unwrap().days_until(first);
+    let mut data = String::new();
+    for (n, (author, msg)) in [
+        ("Alice", "Fix cache"),
+        ("Bob", "更新说明"),
+        ("Alice", "prefix 匹配"),
+        ("Carol", "fix cache fix"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        data.push_str(&format!(
+            "commit refs/heads/main\ncommitter {author} <test@example.invalid> {} +0000\ndata {}\n{msg}\nM 100644 inline file.txt\ndata {}\n{msg}\n\n",
+            (days + n as i64) * 86400, msg.len(), msg.len()
+        ));
+    }
+    g.run(
+        &["fast-import", "--quiet"],
+        Some(data.as_bytes()),
+        1024,
+        false,
+    )
+    .unwrap();
+    let mut w = history_window(&tmp, &g);
+    let find = |w: &mut WindowTest, query: &str| {
+        w.ctx.input.shortcuts.push(Shortcut::command('f'));
+        w.frame();
+        w.ctx.input.text.push_str(query);
+        w.wait();
+    };
+    find(&mut w, "fix");
+    assert_eq!(w.app.state.history_rows, [0, 1, 2, 3]);
+    assert_eq!(w.app.state.find.hits, [0, 1, 3]);
+    assert_eq!(w.app.state.commit, Some(0));
+    w.ctx.input.keys.push(Key::Enter);
+    w.wait();
+    assert_eq!(w.app.state.commit, Some(1));
+    w.screenshot("history-find");
+    w.ctx.input.shift = true;
+    w.ctx.input.keys.push(Key::Enter);
+    w.wait();
+    w.ctx.input.shift = false;
+    assert_eq!(w.app.state.commit, Some(0));
+    w.click_control(Role::Button, "上一个");
+    assert_eq!(w.app.state.commit, Some(3));
+    assert_eq!(w.app.state.details.info.message.trim(), "Fix cache");
+    w.click_control(Role::Button, "下一个");
+    assert_eq!(w.app.state.commit, Some(0));
+    w.click_control(Role::Button, "全字匹配");
+    assert_eq!(w.app.state.find.hits, [0, 3]);
+    w.click_control(Role::Button, "区分大小写");
+    assert_eq!(w.app.state.find.hits, [0]);
+    w.click_control(Role::Button, "使用正则表达式");
+    find(&mut w, "[");
+    assert!(w.app.state.find.hits.is_empty());
+    assert_eq!(w.app.state.history_rows.len(), 4);
+    find(&mut w, "^Alice$|^Fix");
+    assert_eq!(w.app.state.find.hits, [1, 3]);
+    w.click_control(Role::Button, "全字匹配");
+    let tail = w.app.state.repo.log[2].oid[32..].to_owned();
+    find(&mut w, &tail);
+    assert_eq!(w.app.state.commit, Some(2));
+    w.screenshot("history-find-hash");
+    find(&mut w, "Alice");
+    w.click_control(Role::Button, "筛选作者");
+    w.settle();
+    w.screenshot("history-filter-author");
+    w.click_control(Role::CheckBox, "Bob");
+    assert_eq!(w.app.state.history_rows, [2]);
+    w.click_control(Role::TextInput, "搜索作者");
+    w.ctx.input.text.push_str("ali");
+    w.wait();
+    assert!(
+        !w.ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .any(|(_, node)| { node.role() == Role::CheckBox && node.label() == Some("Bob") })
+    );
+    w.click_control(Role::CheckBox, "Alice");
+    w.settle();
+    assert_eq!(w.app.state.history_rows, [1, 2, 3]);
+    assert_eq!(w.app.state.find.hits, [1, 3]);
+    w.click_control(Role::Button, "筛选日期");
+    w.settle();
+    w.screenshot("history-filter-date");
+    w.click_control(Role::Button, &first.add_days(1).to_string());
+    w.click_control(Role::Button, &first.add_days(2).to_string());
+    w.settle();
+    assert_eq!(w.app.state.history_rows, [1, 2]);
+    assert_eq!(w.app.state.find.hits, [1]);
+    w.screenshot("history-filter");
+    w.click_control(Role::Button, "筛选作者");
+    w.settle();
+    w.screenshot("history-filter-author-multiple");
+    w.click_control(Role::CheckBox, "Bob");
+    assert_eq!(w.app.state.history_rows, [1]);
+    w.click_control(Role::MenuItemCheckBox, "全部作者");
+    assert_eq!(w.app.state.history_rows, [1, 2]);
+    assert_eq!(w.app.state.find.hits, [1]);
+    w.click_control(Role::Button, "筛选日期");
+    w.settle();
+    w.click_control(Role::Button, "清除日期筛选");
+    assert_eq!(w.app.state.history_rows.len(), 4);
+    assert_eq!(w.app.state.find.hits, [1, 3]);
+    w.escape();
+    assert!(!w.app.state.find.open);
+    assert!(w.app.state.find.hits.is_empty());
+    w.ctx.input.pointer = None;
+    w.screen = Offscreen::new(960., 620., 1.).unwrap();
+    w.wait();
+    find(&mut w, "更新");
+    assert_eq!(w.app.state.commit, Some(2));
+    w.screenshot("history-find-compact");
+    w.ctx.input.shortcuts.push(Shortcut::command('3'));
+    w.wait();
+    w.click_control(Role::Button, "搜索日期范围");
+    w.settle();
+    w.click_control(Role::Button, &first.add_days(1).to_string());
+    w.click_control(Role::Button, &first.add_days(2).to_string());
+    w.wait();
+    assert!(w.app.state.log().is_empty());
+    find(&mut w, "example.invalid");
+    w.ctx.input.keys.push(Key::Enter);
+    w.wait();
+    assert_eq!(w.app.state.log().len(), 2);
+    assert_eq!(w.app.state.log()[0].subject, "prefix 匹配");
+    assert_eq!(w.app.state.log()[1].subject, "更新说明");
+    w.screenshot("search-range-compact");
 }
 
 #[test]
@@ -152,7 +393,7 @@ fn history_header_resizes_the_matching_columns() {
     w.screen = Offscreen::new(960., 620., 1.25).unwrap();
     w.wait();
     w.screenshot("history-resized-compact");
-    assert_eq!(handles(&w).len(), 3);
+    assert_eq!(handles(&w).len(), 4);
     assert!(w.control_rect(Role::Label, &labels[3], 0).x1 <= 960.);
     w.screen = Offscreen::new(1400., 860., 1.).unwrap();
     w.wait();
@@ -285,10 +526,11 @@ fn menu_bar_supports_dragging_and_window_controls() {
     ctx.frame(&mut target, &mut app);
     ctx.frame(&mut target, &mut app);
     let pixels = &target.snapshot().pixels;
-    for y in [0, 15, 31] {
+    for y in [0, 15, 31, 40] {
         assert_eq!(pixels[y * 1000 + 500] & 0xffffff, 0x0b489f);
     }
-    assert_eq!(pixels[40 * 1000 + 500] & 0xffffff, 0xffffff);
+    let body = (MENU_HEIGHT + TAB_HEIGHT) as usize;
+    assert_eq!(pixels[body * 1000 + 500] & 0xffffff, 0xffffff);
     ctx.input.pointer = Some((500., 15.));
     ctx.input.pressed = true;
     ctx.frame(&mut target, &mut app);

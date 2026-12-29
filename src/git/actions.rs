@@ -48,6 +48,13 @@ pub enum Action {
         checkout: bool,
     },
     DeleteBranch(Reference),
+    AddWorktree {
+        path: std::path::PathBuf,
+        start: super::WorktreeStart,
+    },
+    SetWorktreeLock(super::Worktree),
+    RemoveWorktree(super::WorktreeRemoval),
+    PruneWorktrees(Vec<super::Worktree>),
     DeleteRemote {
         remote: super::RemoteUrl,
         target: Reference,
@@ -120,6 +127,11 @@ impl Action {
             Self::Push { .. } => "推送",
             Self::CreateBranch { .. } => "创建分支",
             Self::DeleteBranch(_) => "删除分支",
+            Self::AddWorktree { .. } => "创建工作树",
+            Self::SetWorktreeLock(tree) if tree.locked => "解锁工作树",
+            Self::SetWorktreeLock(_) => "锁定工作树",
+            Self::RemoveWorktree(_) => "移除工作树",
+            Self::PruneWorktrees(_) => "清理失效工作树",
             Self::DeleteRemote { .. } => "删除远程分支",
             Self::Configure(_) => "保存仓库设置",
             Self::RecoverIndexLock(_) => "备份并解除索引锁",
@@ -277,6 +289,10 @@ impl Git {
             } => self.push_branches(remote, branches, *tags)?,
             Action::DeleteRemote { remote, target } => self.delete_remote(remote, target)?,
             Action::Configure(config) => self.configure(config)?,
+            Action::AddWorktree { path, start } => self.add_worktree(path, start)?,
+            Action::SetWorktreeLock(tree) => self.set_worktree_lock(tree)?,
+            Action::RemoveWorktree(plan) => self.remove_worktree(plan)?,
+            Action::PruneWorktrees(trees) => self.prune_worktrees(trees)?,
             Action::RecoverIndexLock(lock) => {
                 if now.index_lock.as_ref() != Some(lock) {
                     return Err("索引锁已变化或已释放，请刷新后重新检查。".into());

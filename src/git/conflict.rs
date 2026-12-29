@@ -1,6 +1,9 @@
 use super::{File, Git, Head, Result, Status, actions::checked_paths};
 use std::{fs, io::ErrorKind, path::Component};
 
+mod preview;
+pub use preview::{ConflictPreview, Resolution};
+
 const CHANGED: &str = "冲突记录、暂存区或工作区文件已变化，请刷新后重新核对。";
 const UNSUPPORTED: &str =
     "仅支持普通文件的内容冲突或单方删除。目录、符号链接、子模块和复杂冲突请用 Git 处理。";
@@ -57,6 +60,14 @@ impl Stages {
 
     pub fn both_sides(&self) -> bool {
         self.0[1].is_some() && self.0[2].is_some()
+    }
+
+    pub fn deleted_side(&self) -> Option<ConflictOp> {
+        match (&self.0[1], &self.0[2]) {
+            (None, Some(_)) => Some(ConflictOp::Ours),
+            (Some(_), None) => Some(ConflictOp::Theirs),
+            _ => None,
+        }
     }
 
     pub fn objects(&self) -> [Option<String>; 3] {
@@ -259,7 +270,12 @@ impl Git {
             return Err(CHANGED.into());
         }
         match plan.op {
-            ConflictOp::Resolve => self.write(&["add", "-A", "--", path], None),
+            ConflictOp::Resolve => {
+                if plan.work.is_some() && plan.stages.both_sides() {
+                    self.check_markers(path)?;
+                }
+                self.write(&["add", "-A", "--", path], None)
+            }
             ConflictOp::Ours | ConflictOp::Theirs => {
                 let (side, flag) = if plan.op == ConflictOp::Ours {
                     (1, "--ours")

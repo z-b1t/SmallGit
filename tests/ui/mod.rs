@@ -17,6 +17,10 @@ use std::{
     process::Command,
     time::{Duration, Instant},
 };
+fn theme() -> Theme {
+    colors::theme(false)
+}
+
 struct Fixture(PathBuf);
 impl Drop for Fixture {
     fn drop(&mut self) {
@@ -226,7 +230,7 @@ impl WindowTest {
 
 impl WindowTest {
     fn press_add(&mut self) -> cpui::Id {
-        self.ctx.input.pointer = Some((224., 47.));
+        self.ctx.input.pointer = Some((360., 47.));
         self.ctx.input.pressed = true;
         self.frame();
         self.ctx.input.released = true;

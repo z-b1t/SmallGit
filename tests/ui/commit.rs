@@ -77,9 +77,6 @@ fn inline_commit_then_push_to_local_upstream() {
     w.frame();
     w.click_control(Role::CheckBox, "立即推送变更到 origin/main");
     w.click_control(Role::Button, "提交");
-    w.settle();
-    assert_eq!(g.text(&["log", "-1", "--format=%s"]).unwrap(), "first");
-    w.click_control(Role::Button, "确认提交");
     assert!(w.app.state.draft.is_empty());
     assert!(!w.app.state.editor.push);
     assert_eq!(

@@ -30,6 +30,8 @@ impl Fixture {
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir(&root).unwrap();
+        #[cfg(target_os = "macos")]
+        let root = root.canonicalize().unwrap();
         let this = Self(root);
         this.init("示例 repo");
         this
