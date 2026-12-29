@@ -25,7 +25,10 @@ fn global_identity_uses_separate_config() {
         return;
     }
     let dir = PathBuf::from(std::env::var_os("SMALLGIT_TEST_CONFIG_DIR").unwrap());
-    assert!(dir.starts_with(std::env::temp_dir()));
+    let temp = std::env::temp_dir();
+    #[cfg(target_os = "macos")]
+    let temp = temp.canonicalize().unwrap();
+    assert!(dir.starts_with(temp));
     let file = dir.join("identity-test.gitconfig");
     assert_eq!(
         PathBuf::from(std::env::var_os("GIT_CONFIG_GLOBAL").unwrap()),
