@@ -99,7 +99,7 @@ impl Tabs {
                     .iter_mut()
                     .find(|s| s.restoring() && s.repo.root == result.root)
             {
-                *tab = *prepared;
+                tab.replace_tab(*prepared);
             }
         }
         // A full load already parallelizes independent Git commands. Only one

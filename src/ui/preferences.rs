@@ -9,13 +9,14 @@ pub const MERGE: [(MergeMode, &str); 3] = [
     (MergeMode::NoFastForward, "创建合并提交"),
 ];
 
-const PAGES: [(I, &str); 6] = [
+const PAGES: [(I, &str); 7] = [
     (I::GitBranch, "Git 与分支"),
     (I::User, "提交身份"),
     (I::Commit, "提交模板"),
     (I::FileDiff, "差异显示"),
     (I::Refresh, "刷新与性能"),
     (I::Terminal, "外部工具"),
+    (I::Palette, "外观"),
 ];
 
 pub struct Panel {
@@ -100,6 +101,12 @@ impl Panel {
                     Ok(saved) => {
                         self.form.identities = saved.identities;
                         self.form.error.clear();
+                        if s.settings.dark != self.form.values.dark {
+                            ui.set_theme(Theme {
+                                motion: ui.theme().motion,
+                                ..colors::theme(self.form.values.dark)
+                            });
+                        }
                         tabs.apply_settings(s, Arc::new(self.form.values.clone()), saved.changed);
                         if saved.close {
                             ui.close_dialog("settings");
@@ -146,12 +153,13 @@ impl Panel {
     }
 
     fn layout(&mut self, ui: &mut Ui<'_>, s: &mut State) {
+        let palette = colors(ui);
         let form = &mut self.form;
         let compact = compact(ui);
         let bar_height = if compact { 60 } else { 68 };
         ui.row().fill().gap(0).disabled(s.saving).children(|ui| {
             navigation(ui, &mut form.page, bar_height);
-            ui.column().w(1).h_fill().bg(LINE).children(|_| {});
+            ui.column().w(1).h_fill().bg(palette.line).children(|_| {});
             ui.column().fill().gap(0).children(|ui| {
                 ui.row()
                     .w_fill()
@@ -261,10 +269,11 @@ fn compact(ui: &Ui<'_>) -> bool {
 }
 
 fn navigation(ui: &mut Ui<'_>, page: &mut usize, bar_height: i32) {
+    let palette = colors(ui);
     ui.column()
         .w(184)
         .h_fill()
-        .bg(PANEL)
+        .bg(palette.panel)
         .px(12)
         .gap(4)
         .children(|ui| {
@@ -274,7 +283,7 @@ fn navigation(ui: &mut Ui<'_>, page: &mut usize, bar_height: i32) {
                 .pl(9)
                 .gap(10)
                 .children(|ui| {
-                    ui.icon(I::Settings).size(21).text_color(BLUE);
+                    ui.icon(I::Settings).size(21).text_color(palette.blue);
                     ui.heading("设置").text_size(20);
                 });
             for (i, &(icon, title)) in PAGES.iter().enumerate() {
@@ -291,14 +300,18 @@ fn navigation(ui: &mut Ui<'_>, page: &mut usize, bar_height: i32) {
                                 "工作区"
                             })
                             .text_size(12)
-                            .text_color(MUTED)
+                            .text_color(palette.muted)
                             .font_medium();
                         });
                 }
                 let t = Theme {
-                    foreground: if i == *page { BLUE } else { INK },
-                    muted_foreground: MUTED,
-                    muted: Color::hex(0xdceaff),
+                    foreground: if i == *page {
+                        palette.blue
+                    } else {
+                        palette.ink
+                    },
+                    muted_foreground: palette.muted,
+                    muted: palette.shade(0xdceaff, 0x27476d),
                     row_height: 40.,
                     radius_sm: 6.,
                     ..ui.theme()
@@ -311,20 +324,21 @@ fn navigation(ui: &mut Ui<'_>, page: &mut usize, bar_height: i32) {
 }
 
 fn warning(ui: &mut Ui<'_>, message: &str) {
+    let palette = colors(ui);
     ui.row()
         .w_fill()
         .px(24)
         .py(10)
         .gap(8)
-        .bg(Color::hex(0xfff2f0))
+        .bg(palette.shade(0xfff2f0, 0x49292f))
         .children(|ui| {
-            ui.icon(I::Warning).size(16).text_color(RED);
+            ui.icon(I::Warning).size(16).text_color(palette.red);
             ui.text(message)
                 .w_fill()
                 .truncate()
                 .tooltip(message)
                 .selectable()
-                .text_color(RED);
+                .text_color(palette.red);
         });
 }
 
@@ -442,24 +456,26 @@ impl Form {
             2 => template(ui, &mut self.values),
             3 => differences(ui, &mut self.values),
             4 => performance(ui, &mut self.values),
-            _ => tools(ui, &mut self.values),
+            5 => tools(ui, &mut self.values),
+            _ => appearance(ui, &mut self.values),
         }
     }
 
     fn git_page(&mut self, ui: &mut Ui<'_>, s: &State) {
+        let palette = colors(ui);
         let v = &mut self.values;
         let mut detect = false;
         section(ui, "Git 可执行文件", |ui| {
             program(ui, "git", &mut v.git_path, "留空时使用系统 PATH 中的 Git");
             ui.row().w_fill().gap(8).children(|ui| {
                 let (status, color, icon) = if self.checking.is_some() {
-                    ("正在检测 Git…", MUTED, I::Clock)
+                    ("正在检测 Git…", palette.muted, I::Clock)
                 } else if self.checked_path != v.git_path {
-                    ("路径已更改，请检测版本。", MUTED, I::Info)
+                    ("路径已更改，请检测版本。", palette.muted, I::Info)
                 } else if let Some(version) = self.version.strip_prefix("git version ") {
-                    (version, TEAL, I::Success)
+                    (version, palette.teal, I::Success)
                 } else {
-                    (self.version.as_str(), RED, I::Warning)
+                    (self.version.as_str(), palette.red, I::Warning)
                 };
                 ui.icon(icon).size(16).text_color(color);
                 ui.text(status)
@@ -518,6 +534,7 @@ impl Form {
     }
 
     fn authors(&mut self, ui: &mut Ui<'_>, s: &State) {
+        let palette = colors(ui);
         if self.values.git_path != s.settings.git_path {
             note(ui, "请先应用 Git 路径更改，再编辑身份。");
             return;
@@ -553,7 +570,7 @@ impl Form {
             ui.key(i, |ui| {
                 section(ui, &title, |ui| {
                     if let Some(error) = &a.error {
-                        ui.text(error).text_color(RED).w_fill();
+                        ui.text(error).text_color(palette.red).w_fill();
                         return;
                     }
                     hint(ui, help);
@@ -582,18 +599,23 @@ fn section(ui: &mut Ui<'_>, title: &str, content: impl FnOnce(&mut Ui<'_>)) {
 }
 
 fn hint(ui: &mut Ui<'_>, text: &str) {
-    ui.text(text).text_color(MUTED).w_fill().text_size(13);
+    let palette = colors(ui);
+    ui.text(text)
+        .text_color(palette.muted)
+        .w_fill()
+        .text_size(13);
 }
 
 fn note(ui: &mut Ui<'_>, text: &str) {
+    let palette = colors(ui);
     ui.row()
         .w_fill()
         .p(12)
         .gap(9)
-        .bg(PANEL)
+        .bg(palette.panel)
         .rounded(6)
         .children(|ui| {
-            ui.icon(I::Info).size(16).text_color(BLUE);
+            ui.icon(I::Info).size(16).text_color(palette.blue);
             hint(ui, text);
         });
 }
@@ -688,6 +710,67 @@ fn template(ui: &mut Ui<'_>, v: &mut Settings) {
     });
 }
 
+fn appearance(ui: &mut Ui<'_>, v: &mut Settings) {
+    let palette = colors(ui);
+    section(ui, "颜色主题", |ui| {
+        ui.row().w_fill().gap(16).children(|ui| {
+            for (label, sample) in [("浅色", &colors::LIGHT), ("深色", &colors::DARK)] {
+                ui.column().w_fill().gap(10).children(|ui| {
+                    let border = match v.dark == sample.dark {
+                        true => palette.blue,
+                        false => palette.line,
+                    };
+                    let (_, preview) = ui
+                        .column()
+                        .w_fill()
+                        .gap(0)
+                        .rounded(6)
+                        .border(2, border)
+                        .bg(sample.background)
+                        .children_with_response(|ui| {
+                            ui.row()
+                                .w_fill()
+                                .h(32)
+                                .px(10)
+                                .gap(7)
+                                .rounded_t(4)
+                                .bg(sample.header)
+                                .text_color(WHITE)
+                                .children(|ui| {
+                                    ui.icon(I::Modules).size(15);
+                                    ui.text("工作区  SmallGit").font_semibold();
+                                    ui.icon(I::ChevronDown).size(14);
+                                });
+                            ui.row()
+                                .w_fill()
+                                .h(32)
+                                .px(10)
+                                .gap(6)
+                                .bg(sample.panel)
+                                .children(|ui| {
+                                    ui.icon(I::GitBranch).size(15).text_color(sample.blue);
+                                    ui.text("master").text_color(sample.ink);
+                                });
+                            ui.column().w_fill().p(10).gap(4).children(|ui| {
+                                for (line, bg) in
+                                    [("-  old", sample.deletion), ("+  new", sample.addition)]
+                                {
+                                    ui.row().w_fill().h(22).px(6).bg(bg).children(|ui| {
+                                        ui.text(line).mono().text_color(sample.code);
+                                    });
+                                }
+                            });
+                        });
+                    if preview.clicked() {
+                        v.dark = sample.dark;
+                    }
+                    ui.radio(&mut v.dark, sample.dark, label);
+                });
+            }
+        });
+    });
+}
+
 fn differences(ui: &mut Ui<'_>, v: &mut Settings) {
     section(ui, "文本差异", |ui| {
         toggle(
@@ -732,6 +815,7 @@ fn differences(ui: &mut Ui<'_>, v: &mut Settings) {
 }
 
 fn diff_preview(ui: &mut Ui<'_>, v: &Settings) {
+    let palette = colors(ui);
     // The sample has three surrounding lines on either side of the edit.
     let before = [
         "fn update() {",
@@ -744,7 +828,7 @@ fn diff_preview(ui: &mut Ui<'_>, v: &Settings) {
         .gap(0)
         .py(5)
         .px(1)
-        .border(1, LINE)
+        .border(1, palette.line)
         .rounded(5)
         .children(|ui| {
             let mut row = |number: usize, kind: char, text: &str| {
@@ -848,6 +932,7 @@ fn performance(ui: &mut Ui<'_>, v: &mut Settings) {
 }
 
 fn tools(ui: &mut Ui<'_>, v: &mut Settings) {
+    let palette = colors(ui);
     section(ui, "默认程序", |ui| {
         choice(
             ui,
@@ -906,7 +991,7 @@ fn tools(ui: &mut Ui<'_>, v: &mut Settings) {
             ui.row().w_fill().gap(10).children(|ui| {
                 ui.text("启动参数").font_medium();
                 ui.text("每行一个参数，无需引号")
-                    .text_color(MUTED)
+                    .text_color(palette.muted)
                     .text_size(12);
             });
             ui.textarea(&mut v.conflict_args)
@@ -922,8 +1007,8 @@ fn tools(ui: &mut Ui<'_>, v: &mut Settings) {
                     ("{merged}", "工作区文件"),
                 ] {
                     ui.row().gap(4).children(|ui| {
-                        ui.text(token).mono().text_size(12).text_color(BLUE);
-                        ui.text(meaning).text_size(12).text_color(MUTED);
+                        ui.text(token).mono().text_size(12).text_color(palette.blue);
+                        ui.text(meaning).text_size(12).text_color(palette.muted);
                     });
                 }
             });

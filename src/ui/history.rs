@@ -32,6 +32,7 @@ impl Columns {
     // Keep the user's widths when a smaller window temporarily constrains a pane.
     // The subject takes the space left between the graph and the trailing columns.
     fn header(&mut self, ui: &mut Ui<'_>, s: &State, compact: bool) -> (Self, f32) {
+        let palette = colors(ui);
         const MIN_SUBJECT: f32 = 200.;
         const MIN_DATE: f32 = 90.;
         const MIN_AUTHOR: f32 = 60.;
@@ -69,7 +70,7 @@ impl Columns {
         ui.container(Style::row().overflow_hidden())
             .w_fill()
             .h(26)
-            .text_color(MUTED)
+            .text_color(palette.muted)
             .text_size(12)
             .children(|ui| {
                 ui.resizable(&mut self.hash)
@@ -90,14 +91,14 @@ impl Columns {
     }
 }
 
-fn ink(i: usize) -> Color {
+fn ink(palette: &colors::Colors, i: usize) -> Color {
     [
-        BLUE,
-        TEAL,
-        VIOLET,
-        Color::hex(0xb75c16),
-        Color::hex(0xb14878),
-        Color::hex(0x157e93),
+        palette.blue,
+        palette.teal,
+        palette.violet,
+        palette.shade(0xb75c16, 0xf3a061),
+        palette.shade(0xb14878, 0xef91bd),
+        palette.shade(0x157e93, 0x5cc9de),
     ][i % 6]
 }
 fn graph(
@@ -108,8 +109,9 @@ fn graph(
     head: bool,
     width: f32,
 ) {
+    let palette = colors(ui);
     ui.canvas(width, 25).pointer_events_none().paint(|p| {
-        let color = |c| if chosen { WHITE } else { ink(c) };
+        let color = |c| if chosen { WHITE } else { ink(palette, c) };
         let x = |i: usize| 18. + i.min(VISIBLE - 1) as f32 * 16.;
         let point = if let Some(c) = commit {
             let g = &c.graph;
@@ -136,7 +138,11 @@ fn graph(
             p.icon(I::More, Rect::new(pos - 7., 5., 14., 14.), color(point.1));
             return;
         }
-        let fill = if chosen { SELECT } else { WHITE };
+        let fill = if chosen {
+            palette.select
+        } else {
+            palette.background
+        };
         p.rounded(Rect::new(pos - 5.5, 7., 11., 11.), 5.5, fill);
         if commit.is_none_or(|c| c.parents.len() > 1) {
             p.circle((pos, 12.5), 4., 2., color(point.1));
@@ -146,11 +152,12 @@ fn graph(
     });
 }
 fn reference(ui: &mut Ui<'_>, r: &git::Reference, head: &git::Head, compact: bool) {
+    let palette = colors(ui);
     let (icon, color) = match r.group {
-        1 => (I::Tag, VIOLET),
-        2 => (I::Cloud, BLUE),
-        3 => (I::Archive, MUTED),
-        _ => (I::GitBranch, TEAL),
+        1 => (I::Tag, palette.violet),
+        2 => (I::Cloud, palette.blue),
+        3 => (I::Archive, palette.muted),
+        _ => (I::GitBranch, palette.teal),
     };
     ui.row()
         .h(19)
@@ -158,7 +165,7 @@ fn reference(ui: &mut Ui<'_>, r: &git::Reference, head: &git::Head, compact: boo
         .mr(6)
         .gap(4)
         .rounded(3)
-        .bg(WHITE.mix(color, 0.11))
+        .bg(palette.background.mix(color, 0.11))
         .text_color(color)
         .font_normal()
         .children(|ui| {
@@ -186,25 +193,26 @@ fn subject(ui: &mut Ui<'_>, repo: &Repo, c: &Commit, compact: bool) {
 }
 
 pub(super) fn show(ui: &mut Ui<'_>, s: &mut State, columns: &mut Columns) {
+    let palette = colors(ui);
     let compact = ui.available_width() < 980.;
     ui.row()
         .w_fill()
         .h(38)
         .px(10)
         .gap(10)
-        .bg(PANEL)
+        .bg(palette.panel)
         .children(|ui| {
-            ui.icon(I::GitBranch).size(16).text_color(BLUE);
+            ui.icon(I::GitBranch).size(16).text_color(palette.blue);
             if let Some(r) = s.repo.target() {
                 let (close, chip) = ui
                     .row()
                     .w(136)
                     .pl(8)
                     .gap(4)
-                    .bg(WHITE)
-                    .border(1, LINE)
+                    .bg(palette.background)
+                    .border(1, palette.line)
                     .rounded(3)
-                    .hover(|style| style.bg(HOVER))
+                    .hover(|style| style.bg(palette.hover))
                     .children_with_response(|ui| {
                         ui.text(&r.name)
                             .text_size(12)
@@ -280,15 +288,19 @@ pub(super) fn show(ui: &mut Ui<'_>, s: &mut State, columns: &mut Columns) {
         let active = s.commit == row;
         let head = s.repo.current();
         let current = c.is_some_and(|c| c.oid == head.oid);
-        let fg = if active { WHITE } else { MUTED };
+        let fg = if active { WHITE } else { palette.muted };
         let (_, r) = ui
             .container(Style::row().overflow_hidden())
             .fill()
             .gap(SPLITTER)
-            .bg(if active { SELECT } else { WHITE })
-            .when(!active, |r| r.hover(|t| t.bg(HOVER)))
+            .bg(if active {
+                palette.select
+            } else {
+                palette.background
+            })
+            .when(!active, |r| r.hover(|t| t.bg(palette.hover)))
             .when(current, |r| r.font_bold())
-            .text_color(if active { WHITE } else { INK })
+            .text_color(if active { WHITE } else { palette.ink })
             .children_with_response(|ui| {
                 graph(ui, c, active, filtered, !head.oid.is_empty(), columns.graph);
                 if let Some(c) = c {

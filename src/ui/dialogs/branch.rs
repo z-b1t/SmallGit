@@ -25,6 +25,7 @@ impl Forms {
 }
 
 pub(super) fn show(ui: &mut Ui<'_>, s: &mut State) {
+    let palette = colors(ui);
     panel(ui, "branch", "分支", 610., |ui| {
         let locked = s.locked();
         let form = &mut s.forms.branch;
@@ -46,8 +47,8 @@ pub(super) fn show(ui: &mut Ui<'_>, s: &mut State) {
         let action = ui
             .column()
             .w_fill()
-            .bg(WHITE)
-            .border(1, EDGE)
+            .bg(palette.background)
+            .border(1, palette.edge)
             .p(10)
             .gap(7)
             .children(|ui| {
@@ -55,9 +56,9 @@ pub(super) fn show(ui: &mut Ui<'_>, s: &mut State) {
                 let mut blocked =
                     locked || head.oid.is_empty() || head.rebasing || head.merge.is_some();
                 if head.oid.is_empty() {
-                    ui.text("请先完成首次提交。").text_color(RED);
+                    ui.text("请先完成首次提交。").text_color(palette.red);
                 } else if head.rebasing || head.merge.is_some() {
-                    ui.text("请先完成当前变基或合并。").text_color(RED);
+                    ui.text("请先完成当前变基或合并。").text_color(palette.red);
                 }
                 if form.page == 0 {
                     let base = s.forms.branch_base.get_or_insert_default();
@@ -73,14 +74,14 @@ pub(super) fn show(ui: &mut Ui<'_>, s: &mut State) {
                     let duplicate = repo.refs.iter().any(|r| r.group == 0 && r.name == name);
                     ui.row().w_fill().pl(88).children(|ui| {
                         if duplicate {
-                            ui.text("同名本地分支已存在。").text_color(RED);
+                            ui.text("同名本地分支已存在。").text_color(palette.red);
                         } else if name.is_empty() {
                             ui.text("输入名称后可预览分支路径").muted();
                         } else {
                             ui.text(format_args!("refs/heads/{name}"))
                                 .w_fill()
                                 .truncate()
-                                .text_color(BLUE);
+                                .text_color(palette.blue);
                         }
                     });
                     ui.row().w_fill().gap(10).children(|ui| {

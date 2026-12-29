@@ -1,12 +1,13 @@
 use super::*;
 
 fn window(dir: &std::path::Path, root: Option<PathBuf>) -> WindowTest {
+    let app = Desktop::with_library(root, library::Library::load(Some(dir.join("recent.txt"))));
     let mut w = WindowTest {
-        app: Desktop::with_library(root, library::Library::load(Some(dir.join("recent.txt")))),
         ctx: Context::new(Theme {
             motion: 0.,
-            ..theme()
+            ..colors::theme(app.state.settings.dark)
         }),
+        app,
         screen: Offscreen::with_fonts(960., 620., 1., &fonts()).unwrap(),
     };
     w.wait();
@@ -17,6 +18,36 @@ fn open_panel(w: &mut WindowTest) {
     w.ctx.input.shortcuts.push(Shortcut::command(','));
     w.wait();
     w.settle();
+}
+
+#[test]
+fn theme_defaults_to_light_and_applies_across_restarts() {
+    let (tmp, g) = fixture();
+    prepare(&g);
+    let mut w = window(&tmp.0, Some(g.root.clone()));
+    assert_eq!(w.ctx.theme().background, Color::hex(0xffffff));
+    open_panel(&mut w);
+    w.click_control(Role::Link, "外观");
+    w.click_control(Role::RadioButton, "深色");
+    w.click_control(Role::Button, "应用");
+    w.settle();
+    w.screenshot("settings-appearance");
+    assert!(w.app.state.settings.dark);
+    assert_eq!(w.ctx.theme().background, colors::DARK.background);
+    w.click_control(Role::RadioButton, "浅色");
+    w.click_control(Role::Button, "取消");
+    w.settle();
+    assert!(w.ctx.theme().is_dark());
+    let mut w = window(&tmp.0, Some(g.root.clone()));
+    assert!(w.ctx.theme().is_dark());
+    w.screenshot("workspace-dark");
+    open_panel(&mut w);
+    w.click_control(Role::Link, "外观");
+    w.click_control(Role::RadioButton, "浅色");
+    w.click_control(Role::Button, "确定");
+    w.settle();
+    assert_eq!(w.ctx.theme().background, Color::hex(0xffffff));
+    assert!(!Settings::load(&tmp.0.join("settings.toml")).unwrap().dark);
 }
 
 #[test]

@@ -466,6 +466,6 @@ fn external_tools_use_native_paths_for_the_active_repository() {
                 expected.display()
             ))]
         );
-        w.click(50., 45.);
+        w.click(230., 45.);
     }
 }

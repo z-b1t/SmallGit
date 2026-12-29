@@ -115,6 +115,7 @@ impl Comparison {
     }
 
     pub(super) fn show(&mut self, ui: &mut Ui<'_>, hide_numbers: bool) {
+        let palette = colors(ui);
         self.poll();
         let (width, height) = ui.window_size();
         panel(ui, "network", "与当前对比", width.min(1200.), |ui| {
@@ -131,8 +132,8 @@ impl Comparison {
             ui.row()
                 .w_fill()
                 .h((height - 290.).clamp(140., 640.))
-                .bg(WHITE)
-                .border(1, EDGE)
+                .bg(palette.background)
+                .border(1, palette.edge)
                 .gap(0)
                 .children(|ui| {
                     if self.files.is_empty() {
@@ -153,8 +154,12 @@ impl Comparison {
                                         .fill()
                                         .gap(6)
                                         .px(7)
-                                        .bg(if i == self.selected { HOVER } else { WHITE })
-                                        .hover(|r| r.bg(HOVER))
+                                        .bg(if i == self.selected {
+                                            palette.hover
+                                        } else {
+                                            palette.background
+                                        })
+                                        .hover(|r| r.bg(palette.hover))
                                         .children_with_response(|ui| {
                                             changes::badge(ui, file.code);
                                             ui.text(file.label()).w_fill().truncate();
@@ -165,7 +170,7 @@ impl Comparison {
                                     }
                                 });
                         });
-                    ui.column().w(1).h_fill().bg(LINE).children(|_| {});
+                    ui.column().w(1).h_fill().bg(palette.line).children(|_| {});
                     ui.column().fill().gap(0).children(|ui| {
                         let file = &self.files[self.selected];
                         ui.row()
@@ -173,13 +178,13 @@ impl Comparison {
                             .h(26)
                             .px(7)
                             .gap(8)
-                            .bg(PANEL)
+                            .bg(palette.panel)
                             .children(|ui| {
                                 ui.text(file.label()).w_fill().truncate().selectable();
                                 ui.text(format_args!("+{}", self.patch.adds))
-                                    .text_color(TEAL);
+                                    .text_color(palette.teal);
                                 ui.text(format_args!("−{}", self.patch.dels))
-                                    .text_color(RED);
+                                    .text_color(palette.red);
                             });
                         if self.patch.note.is_empty() {
                             changes::patch_view(

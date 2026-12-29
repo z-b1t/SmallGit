@@ -33,6 +33,7 @@ fn ensure_taskbar_icon(ui: &mut Ui<'_>) {
 
 #[cfg(windows)]
 fn window_controls(ui: &mut Ui<'_>) {
+    let palette = colors(ui);
     ensure_taskbar_icon(ui);
     let maximized = ui.window_maximized();
     let (label, icon) = if maximized {
@@ -42,7 +43,7 @@ fn window_controls(ui: &mut Ui<'_>) {
     };
     let mut caption = ui.theme();
     caption.foreground = WHITE;
-    caption.muted = HEADER.mix(WHITE, 0.16);
+    caption.muted = palette.header.mix(WHITE, 0.16);
     caption.control_height = MENU_HEIGHT as f32;
     caption.radius = 0.;
     caption.spacing = 0.;
@@ -161,7 +162,7 @@ fn menu(ui: &mut Ui<'_>, s: &mut State, title: &str, items: &[(&str, Tool)]) {
         .px(9)
         .h(26)
         .rounded(3)
-        .hover(|r| r.bg(BLUE))
+        .hover(|r| r.bg(colors::LIGHT.blue))
         .children_with_response(|ui| {
             ui.text(title).text_color(WHITE);
         });
@@ -182,7 +183,8 @@ fn menu(ui: &mut Ui<'_>, s: &mut State, title: &str, items: &[(&str, Tool)]) {
 }
 
 pub fn menu_bar(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
-    let bar = ui.row().h(MENU_HEIGHT).w_fill().gap(0).bg(HEADER);
+    let palette = colors(ui);
+    let bar = ui.row().h(MENU_HEIGHT).w_fill().gap(0).bg(palette.header);
     #[cfg(windows)]
     let bar = bar.drag_window();
     bar.children(|ui| {
@@ -253,7 +255,7 @@ fn menus(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
             .h(26)
             .gap(5)
             .rounded(3)
-            .hover(|r| r.bg(BLUE))
+            .hover(|r| r.bg(colors::LIGHT.blue))
             .children_with_response(|ui| {
                 ui.icon(I::Settings).size(15).text_color(WHITE);
                 ui.text("设置").text_color(WHITE);
@@ -275,17 +277,15 @@ fn menus(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
 }
 
 pub fn toolbar(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
+    let palette = colors(ui);
     use Network::*;
     use Tool::*;
 
-    if !s.ready() {
-        return;
-    }
     tabs.strip(ui, s);
-    if s.restoring() || s.suspended() {
+    if !s.ready() || s.restoring() || s.suspended() {
         return;
     }
-    let toolbar = ui.row().h(TOOLBAR_HEIGHT).px(10).w_fill().bg(PANEL);
+    let toolbar = ui.row().h(TOOLBAR_HEIGHT).px(10).w_fill().bg(palette.panel);
     toolbar.disabled(s.locked()).children(|ui| {
         let tools = [
             (I::Commit, "提交", Commit),
@@ -310,7 +310,12 @@ pub fn toolbar(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
                 ui.spacer();
             }
             if matches!(tool, Remote(Pull) | Branch) {
-                ui.column().w(1).h(32).mx(7).bg(LINE).children(|_| {});
+                ui.column()
+                    .w(1)
+                    .h(32)
+                    .mx(7)
+                    .bg(palette.line)
+                    .children(|_| {});
             }
             let (_, btn) = ui
                 .column()
@@ -319,20 +324,20 @@ pub fn toolbar(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
                 .gap(3)
                 .center()
                 .rounded(4)
-                .hover(|r| r.bg(HOVER))
+                .hover(|r| r.bg(palette.hover))
                 .children_with_response(|ui| {
                     let (count, badge, glyph) = match tool {
                         Commit => (
                             s.repo.status.work.len() + s.repo.status.staged.len(),
-                            HEADER,
+                            palette.header,
                             I::PlusCircle,
                         ),
                         Remote(Pull) => (s.repo.status.behind, Color::hex(0xd62839), icon),
-                        _ => (0, HEADER, icon),
+                        _ => (0, palette.header, icon),
                     };
                     if count != 0 {
                         ui.row().h(21).gap(2).children(|ui| {
-                            ui.icon(glyph).size(19).text_color(BLUE);
+                            ui.icon(glyph).size(19).text_color(palette.blue);
                             ui.row()
                                 .h(15)
                                 .px(4)
@@ -352,7 +357,7 @@ pub fn toolbar(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
                                 });
                         });
                     } else {
-                        ui.icon(icon).size(21).text_color(BLUE);
+                        ui.icon(icon).size(21).text_color(palette.blue);
                     }
                     ui.text(name).text_size(12);
                 });
@@ -363,7 +368,7 @@ pub fn toolbar(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
     });
     rule(ui);
     if s.repo.current().rebasing {
-        ui.row().h(36).disabled(s.locked()).px(12).gap(10).w_fill().bg(Color::hex(0xfff5dd)).children(|ui|{
+        ui.row().h(36).disabled(s.locked()).px(12).gap(10).w_fill().bg(palette.shade(0xfff5dd, 0x473820)).children(|ui|{
             ui.icon(I::GitBranch).size(16);
             ui.text("变基进行中。解决冲突并暂存后，在终端运行 git rebase --continue，或用 git rebase --abort 中止。")
                 .w_fill().truncate().selectable();
@@ -381,7 +386,7 @@ pub fn toolbar(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
             .px(12)
             .gap(10)
             .w_fill()
-            .bg(Color::hex(0xfff5dd))
+            .bg(palette.shade(0xfff5dd, 0x473820))
             .children(|ui| {
                 ui.icon(I::GitMerge).size(16);
                 ui.text(if s.repo.status.conflicts > 0 {
@@ -411,6 +416,7 @@ pub fn toolbar(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
 }
 
 pub fn welcome(ui: &mut Ui<'_>, s: &mut State, library: &mut library::Library) {
+    let palette = colors(ui);
     ui.column().fill().center().children(|ui| {
         ui.column().w(540).gap(14).children(|ui| {
             ui.row().gap(14).children(|ui| {
@@ -448,7 +454,9 @@ pub fn welcome(ui: &mut Ui<'_>, s: &mut State, library: &mut library::Library) {
             });
             if !library.is_empty() {
                 ui.row().w_fill().pt(14).children(|ui| {
-                    ui.text("最近打开").font_semibold().text_color(MUTED);
+                    ui.text("最近打开")
+                        .font_semibold()
+                        .text_color(palette.muted);
                     ui.spacer();
                     if ui.button("全部本地仓库   Ctrl+P").ghost().small().clicked() {
                         library.toggle();
@@ -464,16 +472,16 @@ pub fn welcome(ui: &mut Ui<'_>, s: &mut State, library: &mut library::Library) {
                             .h(38)
                             .gap(10)
                             .px(9)
-                            .hover(|s| s.bg(HOVER))
+                            .hover(|s| s.bg(palette.hover))
                             .children_with_response(|ui| {
-                                ui.icon(I::Folder).size(17).text_color(BLUE);
+                                ui.icon(I::Folder).size(17).text_color(palette.blue);
                                 ui.text(path.file_name().unwrap_or_default().to_string_lossy())
                                     .font_medium()
                                     .w(148)
                                     .truncate();
                                 ui.text(path.display())
                                     .text_size(12)
-                                    .text_color(MUTED)
+                                    .text_color(palette.muted)
                                     .w_fill()
                                     .truncate();
                             });
@@ -544,12 +552,13 @@ fn submodule_tree(
 }
 
 pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
-    ui.column().fill().bg(PANEL).children(|ui| {
+    let palette = colors(ui);
+    ui.column().fill().bg(palette.panel).children(|ui| {
         ui.row()
             .h(38)
             .px(15)
             .gap(8)
-            .text_color(MUTED)
+            .text_color(palette.muted)
             .children(|ui| {
                 ui.icon(I::Layers).size(16);
                 ui.text("工作区").font_semibold();
@@ -567,9 +576,13 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
                 .rounded(3)
                 .px(12)
                 .gap(10)
-                .bg(if chosen { SELECT } else { PANEL })
-                .text_color(if chosen { WHITE } else { INK })
-                .when(!chosen, |r| r.hover(|t| t.bg(HOVER)))
+                .bg(if chosen {
+                    palette.select
+                } else {
+                    palette.panel
+                })
+                .text_color(if chosen { WHITE } else { palette.ink })
+                .when(!chosen, |r| r.hover(|t| t.bg(palette.hover)))
                 .children_with_response(|ui| {
                     ui.icon(icon).size(16);
                     ui.text(name);
@@ -632,7 +645,7 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
                             .w_fill()
                             .px(11)
                             .gap(7)
-                            .hover(|r| r.bg(HOVER))
+                            .hover(|r| r.bg(palette.hover))
                             .children_with_response(|ui| {
                                 ui.icon(if s.open[k] {
                                     I::ChevronDown
@@ -640,10 +653,10 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
                                     I::ChevronRight
                                 })
                                 .size(13);
-                                ui.icon(icon).size(16).text_color(MUTED);
+                                ui.icon(icon).size(16).text_color(palette.muted);
                                 ui.text(title).font_semibold();
                                 ui.spacer();
-                                ui.text(count).text_size(12).text_color(MUTED);
+                                ui.text(count).text_size(12).text_color(palette.muted);
                             });
                         if toggle.clicked() {
                             s.open[k] = !s.open[k];
@@ -653,7 +666,7 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
                     if k == s.groups.len() {
                         ui.column().w_fill().pl(24).pr(8).children(|ui| {
                             if let Some(error) = &s.repo.submodule_error {
-                                ui.text(error).w_fill().text_color(RED);
+                                ui.text(error).w_fill().text_color(palette.red);
                                 return;
                             }
                             ui.tree(&mut s.selected_module).children(|tree| {
@@ -673,11 +686,11 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
                             .pr(8)
                             .gap(6)
                             .w_fill()
-                            .when(active, |u| u.bg(HOVER))
-                            .hover(|r| r.bg(HOVER))
+                            .when(active, |u| u.bg(palette.hover))
+                            .hover(|r| r.bg(palette.hover))
                             .children_with_response(|ui| {
                                 if head {
-                                    ui.icon(I::Check).size(14).text_color(BLUE);
+                                    ui.icon(I::Check).size(14).text_color(palette.blue);
                                 } else {
                                     ui.column().w(14).children(|_| {});
                                 }
@@ -685,7 +698,11 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
                                     .when(head, |t| t.font_bold())
                                     .w_fill()
                                     .truncate()
-                                    .text_color(if head || active { BLUE } else { INK });
+                                    .text_color(if head || active {
+                                        palette.blue
+                                    } else {
+                                        palette.ink
+                                    });
                             });
                         ui.context_menu(&entry).children(|ui| {
                             if k == 2 {
@@ -804,19 +821,20 @@ fn stop_button(ui: &mut Ui<'_>, s: &State) {
 }
 
 pub fn progress(ui: &mut Ui<'_>, s: &State) {
+    let palette = colors(ui);
     let Some(label) = s.wait_label(ui) else {
         return;
     };
     ui.overlay(cpui::Place::Center)
         .rounded(9)
-        .border(1, LINE)
-        .bg(WHITE)
+        .border(1, palette.line)
+        .bg(palette.background)
         .shadow_md()
         .px(22)
         .py(17)
         .children(|ui| {
             ui.row().h(30).gap(12).center().children(|ui| {
-                ui.row().text_color(BLUE).children(|ui| {
+                ui.row().text_color(palette.blue).children(|ui| {
                     ui.spinner().size(26).aria_label(label);
                 });
                 ui.text(format_args!("正在{label}…"))
@@ -844,6 +862,7 @@ pub fn workspace_height(ui: &Ui<'_>, s: &State) -> f32 {
 }
 
 pub fn footer(ui: &mut Ui<'_>, s: &State) {
+    let palette = colors(ui);
     if !show_footer(s) {
         return;
     }
@@ -854,8 +873,8 @@ pub fn footer(ui: &mut Ui<'_>, s: &State) {
         .px(12)
         .gap(7)
         .text_size(12)
-        .bg(PANEL)
-        .text_color(MUTED)
+        .bg(palette.panel)
+        .text_color(palette.muted)
         .children(|ui| {
             if s.ready() {
                 ui.icon(I::GitBranch).size(14);
@@ -867,7 +886,7 @@ pub fn footer(ui: &mut Ui<'_>, s: &State) {
                 let status = &s.repo.status;
                 if !status.upstream.is_empty() {
                     ui.text(format_args!("↑ {}   ↓ {}", status.ahead, status.behind))
-                        .text_color(BLUE);
+                        .text_color(palette.blue);
                 }
                 divider(ui);
                 if let Some(i) = s.commit {
@@ -881,14 +900,15 @@ pub fn footer(ui: &mut Ui<'_>, s: &State) {
                 }
                 if status.conflicts > 0 {
                     ui.text(format_args!("{} 个冲突", status.conflicts))
-                        .text_color(RED);
+                        .text_color(palette.red);
                 }
             } else {
                 ui.text("SmallGit");
             }
             ui.spacer();
             if let Some(label) = s.busy_label() {
-                ui.text(format_args!("正在{label}…")).text_color(BLUE);
+                ui.text(format_args!("正在{label}…"))
+                    .text_color(palette.blue);
                 stop_button(ui, s);
             } else if s.ready() {
                 ui.text("F5 刷新");

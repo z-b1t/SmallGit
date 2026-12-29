@@ -1,7 +1,9 @@
 mod preload;
+mod workspaces;
 
 use super::*;
-use std::{fs, sync::mpsc, thread};
+use std::{sync::mpsc, thread};
+pub(super) use workspaces::Workspaces;
 
 const TAB_COLORS: [(&str, u32); 8] = [
     ("红色", 0xc43b46),
@@ -84,48 +86,11 @@ impl TabLoad {
     }
 }
 
-#[derive(Default)]
-pub struct Session {
-    roots: Vec<PathBuf>,
-    active: usize,
-    skipped: usize,
-}
-
-impl Session {
-    // The first line is the active tab's zero-based index in the original order.
-    pub fn read(contents: &str) -> Self {
-        let mut lines = contents.trim_start_matches('\u{feff}').lines();
-        let selected = lines
-            .next()
-            .and_then(|s| s.parse::<usize>().ok())
-            .unwrap_or(0);
-        let mut session = Self::default();
-        for (i, line) in lines.enumerate() {
-            let root = PathBuf::from(line);
-            if !root.is_absolute() {
-                session.skipped += 1;
-                continue;
-            }
-            let index = session
-                .roots
-                .iter()
-                .position(|p| library::same_path(p, &root))
-                .unwrap_or_else(|| {
-                    session.roots.push(root);
-                    session.roots.len() - 1
-                });
-            if i == selected {
-                session.active = index;
-            }
-        }
-        session
-    }
-}
-
 // The active state stays in Desktop so the workspace can borrow it independently
 // of the tab strip. Inactive states retain their draft, filters and selection.
 pub struct Tabs {
     pub library: library::Library,
+    pub(super) workspaces: Workspaces,
     other: Vec<State>,
     active: usize,
     grab_x: f32,
@@ -143,13 +108,11 @@ impl Tabs {
         current: &mut State,
         path: &mut Option<PathBuf>,
     ) -> Self {
-        if let Some(file) = library.tabs_file()
-            && let Ok(contents) = fs::read_to_string(file)
-            && !contents.is_empty()
-        {
-            current.request(Job::Restore(contents, path.take()));
+        if let Some(file) = library.workspaces_file() {
+            current.request(Job::Restore(file, path.take()));
         }
         Self {
+            workspaces: Workspaces::default(),
             library,
             other: Vec::new(),
             active: 0,
@@ -166,12 +129,15 @@ impl Tabs {
     pub fn restore(
         &mut self,
         current: &mut State,
-        mut session: Session,
         opened: Option<git::Result<Box<Repo>>>,
         ui: &mut Ui<'_>,
     ) {
+        let session = self.workspaces.current_mut();
         if session.skipped > 0 {
-            ui.toast(format_args!("已跳过 {} 个不可用的仓库", session.skipped));
+            ui.toast(format_args!(
+                "已跳过 {} 个不可用的仓库",
+                std::mem::take(&mut session.skipped)
+            ));
         }
         let repo = match opened {
             Some(Ok(repo)) => {
@@ -197,14 +163,22 @@ impl Tabs {
         }
         self.active = session.active;
         // The active repository always gets the first load exclusively.
+        let mut drafts = std::mem::take(&mut session.drafts);
         self.other = session
             .roots
-            .into_iter()
-            .map(|root| State::restored_tab(root, current.settings.clone()))
+            .iter()
+            .map(|root| {
+                let mut tab = State::restored_tab(root.clone(), current.settings.clone());
+                if let Some(draft) = drafts.remove(root) {
+                    tab.draft = draft;
+                }
+                tab
+            })
             .collect();
         let mut selected = self.other.remove(self.active);
         selected.error = std::mem::take(&mut current.error);
         *current = selected;
+        self.workspaces.changed = true;
         if let Some(repo) = repo {
             self.library.remember(&repo);
             current.reopen(repo);
@@ -261,37 +235,20 @@ impl Tabs {
     }
 
     pub fn drafts(&self, current: &State) -> usize {
+        self.workspaces
+            .items
+            .iter()
+            .map(|w| w.drafts.len())
+            .sum::<usize>()
+            + self.active_drafts(current)
+    }
+    fn active_drafts(&self, current: &State) -> usize {
         self.other
             .iter()
             .chain(std::iter::once(current))
-            .filter(|s| !s.draft.is_empty() && s.draft != s.settings.template)
+            .filter(|s| s.has_draft())
             .count()
     }
-    pub fn save(&self, current: &State) -> std::io::Result<()> {
-        let Some(file) = self.library.tabs_file() else {
-            return Ok(());
-        };
-        let mut contents = String::new();
-        if current.ready() {
-            // Persist a confirmed close even while the replacement is loading.
-            let selected = current
-                .tab_target()
-                .and_then(|root| self.index_of(current, root))
-                .unwrap_or(self.active);
-            let selected = selected - usize::from(self.closing_active && selected > self.active);
-            contents.push_str(&selected.to_string());
-            for i in 0..=self.other.len() {
-                if self.closing_active && i == self.active {
-                    continue;
-                }
-                let root = &self.at(current, i).repo.root;
-                contents.push('\n');
-                contents.push_str(&root.to_string_lossy());
-            }
-        }
-        library::save_records(&file, &contents)
-    }
-
     fn at<'a>(&'a self, current: &'a State, i: usize) -> &'a State {
         match i.cmp(&self.active) {
             std::cmp::Ordering::Equal => current,
@@ -314,6 +271,7 @@ impl Tabs {
             };
             self.other.insert(position, previous);
             self.active = to;
+            self.workspaces.changed = true;
             self.trim_cache(current.settings.cached_tabs);
         }
     }
@@ -356,7 +314,10 @@ impl Tabs {
         if reload || old.preload != settings.preload || old.preload_mib != settings.preload_mib {
             for tab in &mut self.other {
                 if tab.preload_bytes > 0 {
-                    *tab = State::restored_tab(tab.repo.root.clone(), settings.clone());
+                    tab.replace_tab(State::restored_tab(
+                        tab.repo.root.clone(),
+                        current.settings.clone(),
+                    ));
                 } else if reload && !tab.restoring() {
                     tab.suspend();
                 }
@@ -429,7 +390,7 @@ impl Tabs {
                 }
                 match data {
                     TabData::Prepared(tab) => {
-                        *current = *tab;
+                        current.replace_tab(*tab);
                         current.preload_bytes = 0;
                     }
                     TabData::Refresh { repo, preview } => {
@@ -467,6 +428,7 @@ impl Tabs {
         ui.request_repaint();
     }
     pub fn open(&mut self, current: &mut State, repo: Repo) {
+        self.workspaces.changed = true;
         self.preload.cancel(&repo.root);
         if current.ready() {
             if let Some(i) = self.index_of(current, &repo.root) {
@@ -498,6 +460,7 @@ impl Tabs {
         }
     }
     pub fn skip_unavailable(&mut self, current: &mut State) {
+        self.workspaces.changed = true;
         if self.other.is_empty() {
             *current = State::new(current.settings.clone());
         } else {
@@ -510,6 +473,7 @@ impl Tabs {
         }
     }
     fn remove(&mut self, current: &mut State, i: usize) {
+        self.workspaces.changed = true;
         if i != self.active {
             let removed = self.other.remove(if i < self.active { i } else { i - 1 });
             self.preload.cancel(&removed.repo.root);
@@ -537,7 +501,7 @@ impl Tabs {
         }
         if let Some(i) = self.close {
             let target = self.at(current, i);
-            if target.draft.is_empty() || target.draft == target.settings.template {
+            if !target.has_draft() {
                 self.close = None;
                 self.remove(current, i);
                 ui.request_repaint();
@@ -566,27 +530,36 @@ impl Tabs {
         }
     }
     pub fn strip(&mut self, ui: &mut Ui<'_>, current: &mut State) {
+        let palette = colors(ui);
         const INSET: f32 = 9.;
+        let space = ui.window_size().0 - 100. - workspaces::WIDTH;
         let mut moved = None;
         let mut recolor = None;
-        let count = self.other.len() + 1;
-        let visible = (((ui.window_size().0 - 100.) / 138.) as usize)
-            .max(1)
-            .min(count);
-        let first = ui.local(("first-tab", &current.repo.root, count, visible), || {
-            (self.active + 1).saturating_sub(visible)
-        });
-        let width = ((ui.window_size().0 - 100.) / visible as f32).min(204.);
+        let count = self.other.len() + usize::from(current.ready());
+        let visible = ((space / 138.) as usize).max(1).min(count);
+        let first = ui.local(
+            (
+                "first-tab",
+                self.workspaces.active,
+                &current.repo.root,
+                count,
+                visible,
+            ),
+            || (self.active + 1).saturating_sub(visible),
+        );
+        let width = (space / visible.max(1) as f32).min(204.);
         ui.row()
             .h(TAB_HEIGHT)
             .w_fill()
             .px(INSET)
             .gap(4)
-            .bg(HEADER)
+            .bg(palette.header)
             .children(|ui| {
+                self.workspaces
+                    .button(ui, current.locked() || current.picking_folder);
                 let (_, strip) = ui
                     .row()
-                    .size(width * visible as f32 - 4., 28)
+                    .size((width * visible as f32 - 4.).max(0.), 28)
                     .self_end()
                     .children_with_response(|_| {});
                 let released = ui.input().released && !ui.input().cancel;
@@ -598,7 +571,7 @@ impl Tabs {
                     (Some(root), Some((x, _))) => (
                         self.index_of(current, root).filter(|i| range.contains(i)),
                         ((x - strip.rect().x - self.grab_x) / width)
-                            .clamp(0., (visible - 1) as f32),
+                            .clamp(0., visible.saturating_sub(1) as f32),
                     ),
                     _ => (None, 0.),
                 };
@@ -615,7 +588,7 @@ impl Tabs {
                     let repo = &self.at(current, i).repo;
                     let loading = current.tab_target().is_some_and(|p| p == &repo.root);
                     let held = Some(i) == from;
-                    let key = (first, count, &repo.root);
+                    let key = (self.workspaces.active, first, count, &repo.root);
                     let offset = match held {
                         true => ui.snap_spring(key, position),
                         false => ui.spring_with(
@@ -626,15 +599,21 @@ impl Tabs {
                     };
                     let color = self.library.tab_color(&repo.root);
                     let (background, icon) = match (color, active) {
-                        (Some(c), true) => (c.mix(WHITE, 0.76), c),
+                        (Some(c), true) => (
+                            c.mix(palette.background, 0.76),
+                            match palette.dark {
+                                true => c.mix(WHITE, 0.55),
+                                false => c,
+                            },
+                        ),
                         (Some(c), false) => (c, WHITE),
-                        (None, true) => (PANEL, BLUE),
-                        (None, false) => (HEADER.mix(WHITE, 0.10), WHITE),
+                        (None, true) => (palette.panel, palette.blue),
+                        (None, false) => (palette.header.mix(WHITE, 0.10), WHITE),
                     };
                     let (close, tab) = ui.key(&repo.root, |ui| {
                         ui.row()
                             .absolute()
-                            .left(INSET + offset * width)
+                            .left(INSET + workspaces::WIDTH + offset * width)
                             .bottom(0)
                             .size(width - 4., 28)
                             .px(7)
@@ -655,6 +634,9 @@ impl Tabs {
                                 true => I::Check,
                                 false => I::Circle,
                             };
+                            if palette.dark {
+                                theme.foreground = theme.foreground.mix(WHITE, 0.45);
+                            }
                             if ui.with_theme(theme, |ui| ui.menu_item(name).icon(mark).clicked()) {
                                 recolor = Some((repo.root.clone(), Some(rgb)));
                             }
@@ -689,7 +671,7 @@ impl Tabs {
                     .size(24, 24)
                     .center()
                     .rounded(3)
-                    .hover(|s| s.bg(BLUE))
+                    .hover(|s| s.bg(colors::LIGHT.blue))
                     .children_with_response(|ui| {
                         ui.icon(I::Plus).size(18).text_color(WHITE);
                     });
@@ -710,6 +692,7 @@ impl Tabs {
             && self.close.is_none()
             && self.next.is_none()
         {
+            self.workspaces.changed = true;
             if from == self.active {
                 self.active = to;
                 ui.request_repaint();
@@ -725,7 +708,8 @@ impl Tabs {
 }
 
 fn tab_contents(ui: &mut Ui<'_>, repo: &Repo, active: bool, loading: bool, icon: Color) -> bool {
-    let color = if active { INK } else { WHITE };
+    let palette = colors(ui);
+    let color = if active { palette.ink } else { WHITE };
     ui.row().fill().gap(7).children(|ui| {
         if loading {
             ui.spinner().size(15).aria_label("更新仓库");
@@ -743,7 +727,13 @@ fn tab_contents(ui: &mut Ui<'_>, repo: &Repo, active: bool, loading: bool, icon:
         .size(18, 18)
         .center()
         .rounded(3)
-        .hover(|r| r.bg(if active { LINE } else { BLUE }))
+        .hover(|r| {
+            r.bg(if active {
+                palette.line
+            } else {
+                colors::LIGHT.blue
+            })
+        })
         .children_with_response(|ui| {
             ui.icon(I::Close).size(13).text_color(color);
         });

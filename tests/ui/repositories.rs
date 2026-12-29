@@ -86,11 +86,11 @@ fn submodule_sidebar() {
         g.root.join(path).canonicalize().unwrap()
     );
     assert!(w.app.state.repo.submodules.is_empty());
-    w.click(50., 45.);
+    w.click(230., 45.);
     w.click_control(Role::TreeItem, "config");
     w.click_control(Role::TreeItem, "config");
     assert_eq!(w.app.state.repo.name(), "config");
-    w.click(50., 45.);
+    w.click(230., 45.);
     menu(&mut w);
     w.click_control(Role::MenuItem, "删除 config…");
     w.click_control(Role::Button, "确认删除");
@@ -117,7 +117,7 @@ fn tabs_and_context_actions() {
     w.wait();
     assert_eq!(w.app.state.repo.name(), "测试副本");
     assert!(w.app.state.draft.is_empty());
-    w.click(50., 45.);
+    w.click(230., 45.);
     assert_eq!(w.app.state.repo.name(), "TapTap");
     assert_eq!(w.app.state.draft, "尚未提交的说明");
     w.settle();
@@ -187,15 +187,15 @@ fn tabs_and_context_actions() {
     w.settle();
     w.screenshot("clone");
     w.escape();
-    w.click(260., 46.);
+    w.click(440., 46.);
     assert_eq!(w.app.state.repo.name(), "测试副本");
-    w.click(397., 46.);
+    w.click(577., 46.);
     assert_eq!(w.app.state.repo.name(), "TapTap");
-    w.click(194., 46.);
+    w.click(374., 46.);
     w.escape();
     assert_eq!(w.app.state.draft, "尚未提交的说明");
     w.app.state.draft.clear();
-    w.click(194., 46.);
+    w.click(374., 46.);
     assert!(!w.app.state.ready());
 }
 
@@ -287,7 +287,7 @@ fn add_tab_does_not_lose_picker_result_on_refocus() {
         other.root.canonicalize().unwrap()
     );
     assert!(w.app.state.draft.is_empty());
-    w.click(51., 47.);
+    w.click(231., 47.);
     assert_eq!(w.app.state.draft, "草稿");
 }
 

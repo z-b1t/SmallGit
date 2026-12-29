@@ -8,12 +8,10 @@ pub use discard::open_discard;
 pub use network::open_network;
 pub use stash::open_stash;
 
-const EDGE: Color = Color::hex(0xb4bfcc);
-const SURFACE: Color = Color::hex(0xf0f2f5);
-
 // CPUI's standard dialog is a fixed-width, centered panel. Keep its modal input,
 // Escape and focus handling, and place the form directly below the toolbar.
 fn panel(ui: &mut Ui<'_>, key: &str, title: &str, width: f32, body: impl FnOnce(&mut Ui<'_>)) {
+    let palette = colors(ui);
     let (w, _) = ui.window_size();
     let width = width.min(w - 28.);
     let top = (MENU_HEIGHT + TAB_HEIGHT + TOOLBAR_HEIGHT) as f32 + 14.;
@@ -31,7 +29,7 @@ fn panel(ui: &mut Ui<'_>, key: &str, title: &str, width: f32, body: impl FnOnce(
         spacing: 5.,
         control_height: 26.,
         control_height_sm: 23.,
-        border: EDGE,
+        border: palette.edge,
         font_size: 13.,
         ..base.with_radius(2)
     };
@@ -42,8 +40,8 @@ fn panel(ui: &mut Ui<'_>, key: &str, title: &str, width: f32, body: impl FnOnce(
                     .w(width)
                     .p(9)
                     .gap(7)
-                    .bg(SURFACE)
-                    .border(1, EDGE)
+                    .bg(palette.surface)
+                    .border(1, palette.edge)
                     .shadow_md()
                     .children_with_response(|ui| {
                         ui.row()
@@ -51,7 +49,7 @@ fn panel(ui: &mut Ui<'_>, key: &str, title: &str, width: f32, body: impl FnOnce(
                             .w_fill()
                             .center()
                             .rounded(3)
-                            .bg(Color::hex(0x717d8b))
+                            .bg(palette.shade(0x717d8b, 0x34465e))
                             .children(|ui| {
                                 ui.text(title)
                                     .text_color(WHITE)
@@ -67,11 +65,16 @@ fn panel(ui: &mut Ui<'_>, key: &str, title: &str, width: f32, body: impl FnOnce(
 }
 
 fn tabs(ui: &mut Ui<'_>, page: &mut usize, options: &[(I, &str)]) {
+    let palette = colors(ui);
     ui.row().w_fill().center().gap(1).children(|ui| {
         for (index, &(icon, name)) in options.iter().enumerate() {
             let active = index == *page;
             ui.column()
-                .bg(if active { WHITE } else { SURFACE })
+                .bg(if active {
+                    palette.background
+                } else {
+                    palette.surface
+                })
                 .gap(0)
                 .children(|ui| {
                     if ui.button(name).icon(icon).ghost().clicked() {
@@ -80,7 +83,7 @@ fn tabs(ui: &mut Ui<'_>, page: &mut usize, options: &[(I, &str)]) {
                     ui.row()
                         .w_fill()
                         .h(2)
-                        .bg(if active { BLUE } else { EDGE })
+                        .bg(if active { palette.blue } else { palette.edge })
                         .children(|_| {});
                 });
         }
@@ -133,6 +136,7 @@ pub fn buttons(ui: &mut Ui<'_>, key: &str, title: &str, disabled: bool) -> bool 
     })
 }
 pub fn show(ui: &mut Ui<'_>, s: &mut State) {
+    let palette = colors(ui);
     ui.dialog("open-path")
         .title("打开本地 Git 仓库")
         .children(|ui| {
@@ -167,7 +171,10 @@ pub fn show(ui: &mut Ui<'_>, s: &mut State) {
     repository::show(ui, s);
     discard::show(ui, s);
     ui.dialog("error").title("操作未完成").children(|ui| {
-        ui.text(&s.error).text_color(RED).selectable().w_fill();
+        ui.text(&s.error)
+            .text_color(palette.red)
+            .selectable()
+            .w_fill();
         ui.row().w_fill().justify_end().children(|ui| {
             if s.repo.status.index_lock.is_some()
                 && ui
@@ -209,6 +216,7 @@ pub fn show(ui: &mut Ui<'_>, s: &mut State) {
 }
 
 fn conflicts(ui: &mut Ui<'_>, s: &mut State) {
+    let palette = colors(ui);
     use git::ConflictOp::*;
     ui.dialog("resolved").title("已解决的冲突").children(|ui| {
         let status = s.repo.status.clone();
@@ -240,7 +248,7 @@ fn conflicts(ui: &mut Ui<'_>, s: &mut State) {
         let go = ui.dialog("conflict").title(plan.op().label()).children(|ui| {
             ui.text(plan.path()).w_fill().selectable().font_medium();
             if s.repo.current().rebasing {
-                ui.text("正在变基。「我的版本」是变基目标及已重放的提交，「他人版本」是当前正在重放的提交。").text_color(RED).w_fill();
+                ui.text("正在变基。「我的版本」是变基目标及已重放的提交，「他人版本」是当前正在重放的提交。").text_color(palette.red).w_fill();
             }
             let (impact, button) = match plan.op() {
                 Ours | Theirs if plan.deletes() => ("选择的一方已删除此文件。将删除工作区文件并暂存删除结果。", "删除并暂存"),
@@ -273,6 +281,7 @@ fn directory_name(url: &str) -> &str {
         .trim_end_matches(".git")
 }
 fn clone_repo(ui: &mut Ui<'_>, s: &mut State) {
+    let palette = colors(ui);
     if let Some(path) = ui
         .file_dialog_result("clone-parent")
         .and_then(|p| p.first())
@@ -321,7 +330,10 @@ fn clone_repo(ui: &mut Ui<'_>, s: &mut State) {
             || name.ends_with('.');
         let dest = parent.join(name);
         if !blocked {
-            ui.text(dest.display()).text_color(BLUE).w_fill().truncate();
+            ui.text(dest.display())
+                .text_color(palette.blue)
+                .w_fill()
+                .truncate();
         }
         if buttons(ui, "clone", "克隆并打开", blocked) {
             let url = std::mem::take(&mut form.url);
@@ -332,6 +344,7 @@ fn clone_repo(ui: &mut Ui<'_>, s: &mut State) {
 }
 
 fn operations(ui: &mut Ui<'_>, s: &mut State) {
+    let palette = colors(ui);
     if let Some(
         action @ Action::Reverse {
             source: Source::History { oid, .. },
@@ -445,13 +458,13 @@ fn operations(ui: &mut Ui<'_>, s: &mut State) {
                 format_args!("{}  ·  {}   →   ", r.name, git::short(&r.oid)),
                 "",
             )
-            .text_color(BLUE);
+            .text_color(palette.blue);
         }
         ui.select(&mut s.forms.merge_mode, &preferences::MERGE)
             .w_fill();
         let blocker = status.merge_blocker(git::PullMode::Merge);
         if let Some(reason) = blocker {
-            ui.text(reason).w_fill().text_color(RED);
+            ui.text(reason).w_fill().text_color(palette.red);
         } else {
             ui.text(match s.forms.merge_mode {
                 git::MergeMode::FastForwardOnly => "如需创建合并提交，操作将停止。",
@@ -480,7 +493,7 @@ fn operations(ui: &mut Ui<'_>, s: &mut State) {
         branch_line(ui, s.repo.current(), "将尝试把 ", " 恢复到合并前。");
         ui.text("已做的冲突处理和合并期间的修改可能会丢失，请先备份需要保留的内容。")
             .w_fill()
-            .text_color(RED);
+            .text_color(palette.red);
         if buttons(
             ui,
             "abort",
@@ -500,7 +513,7 @@ fn operations(ui: &mut Ui<'_>, s: &mut State) {
                 true => "子模块将检出父仓库暂存区记录的提交。内部已跟踪的修改（含已暂存）将永久丢失，未跟踪文件保留。",
                 false => "将用暂存区的版本恢复这个文件，保留已暂存的内容和其他文件。该文件未暂存的修改将永久丢失。",
             };
-            ui.text(note).w_fill().text_color(RED);
+            ui.text(note).w_fill().text_color(palette.red);
             if buttons(ui, "discard", "确认丢弃", s.locked()) {
                 s.request(Job::Write(Action::Discard(plan.clone())));
             }
@@ -528,7 +541,7 @@ fn operations(ui: &mut Ui<'_>, s: &mut State) {
             .iter()
             .find(|r| r.group == 3 && r.oid == s.forms.stash_oid);
         if let Some(r) = entry {
-            ui.text(&r.name).w_fill().text_color(BLUE);
+            ui.text(&r.name).w_fill().text_color(palette.blue);
         }
         ui.checkbox(&mut s.forms.restore_index, "同时恢复原来的暂存状态");
         branch_line(ui, s.repo.current(), "应用到 ", "，原贮藏将保留。").muted();
@@ -536,7 +549,7 @@ fn operations(ui: &mut Ui<'_>, s: &mut State) {
         if dirty {
             ui.text("请先提交或贮藏本地修改，再恢复贮藏。")
                 .w_fill()
-                .text_color(RED);
+                .text_color(palette.red);
         }
         if buttons(ui, "apply", "恢复", dirty || entry.is_none() || s.locked())
             && let Some(entry) = entry

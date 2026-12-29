@@ -19,7 +19,7 @@ pub enum Focus {
 }
 pub enum Job {
     External(external::Open),
-    Restore(String, Option<PathBuf>),
+    Restore(PathBuf, Option<PathBuf>),
     Publish(git::Head, Action, Option<String>),
     Load(PathBuf, Scope, Focus),
     Refresh(Box<git::HistoryQuery>, Focus, Option<Box<git::Status>>),
@@ -101,7 +101,7 @@ impl Job {
 }
 enum Outcome {
     ToolStarted,
-    Tabs(tabs::Session, Option<git::Result<Box<Repo>>>),
+    Tabs(tabs::Workspaces, Option<git::Result<Box<Repo>>>),
     Tab(Box<tabs::TabResult>),
     Unavailable,
     Committed(git::Result<git::Status>),
@@ -271,10 +271,17 @@ impl State {
         s.settings = settings;
         s
     }
+    pub fn has_draft(&self) -> bool {
+        !self.draft.is_empty() && self.draft != self.settings.template
+    }
+    pub fn replace_tab(&mut self, mut tab: State) {
+        tab.draft = std::mem::take(&mut self.draft);
+        *self = tab;
+    }
     pub fn apply_settings(&mut self, settings: Arc<Settings>) {
         if self.settings.template != settings.template
             && !self.editor.options.amend
-            && (self.draft.is_empty() || self.draft == self.settings.template)
+            && !self.has_draft()
         {
             self.draft.clone_from(&settings.template);
         }
@@ -414,7 +421,7 @@ impl State {
             task.cancel.store(true, Ordering::Relaxed);
         }
     }
-    fn cancel_preview(&mut self) {
+    pub(super) fn cancel_preview(&mut self) {
         // Dropping the receiver also excludes late results from the new selection.
         if self.running.as_ref().is_some_and(|r| !r.load && !r.write)
             && let Some(running) = self.running.take()
@@ -754,7 +761,10 @@ impl State {
         let reuse_history = matches!(result, Ok(Outcome::ReuseHistory(..)));
         match result {
             Ok(Outcome::ToolStarted) => {}
-            Ok(Outcome::Tabs(session, opened)) => tabs.restore(self, session, opened, ui),
+            Ok(Outcome::Tabs(groups, opened)) => {
+                tabs.workspaces = groups;
+                tabs.restore(self, opened, ui);
+            }
             Ok(Outcome::Tab(result)) => tabs.loaded(self, *result, ui),
             Ok(Outcome::Unavailable) => {
                 ui.toast(format_args!("无法恢复仓库「{}」，已跳过", self.repo.name()));
@@ -1013,14 +1023,14 @@ impl State {
         thread::spawn(move || {
             let result = match job {
                 Job::External(tool) => tool.launch(&git).map(|()| Outcome::ToolStarted),
-                Job::Restore(contents, path) => {
-                    let session = tabs::Session::read(&contents);
+                Job::Restore(file, path) => {
+                    let groups = tabs::Workspaces::load(&file);
                     let opened = path.map(|p| {
                         Git::configured(p, git.settings.clone())
                             .load(git.settings.scope())
                             .map(Box::new)
                     });
-                    Ok(Outcome::Tabs(session, opened))
+                    Ok(Outcome::Tabs(groups, opened))
                 }
                 Job::Tab(_) => unreachable!(),
                 Job::Publish(committed, action, link) => git

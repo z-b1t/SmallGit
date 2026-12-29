@@ -1,8 +1,6 @@
 use super::*;
 use std::collections::BTreeSet;
 
-pub const BAR: Color = Color::hex(0xf5f5f5);
-pub const BORDER: Color = Color::hex(0xd0d0d0);
 const FILTER_HEIGHT: f32 = 28.;
 const MIN_STAGING_HEIGHT: f32 = 188.;
 
@@ -54,6 +52,7 @@ pub fn open_comparison(ui: &mut Ui<'_>, url: &str) {
 
 // The history pane has the same staging controls, without the commit editor below it.
 pub fn workspace(ui: &mut Ui<'_>, s: &mut State, history_height: Option<f32>) {
+    let palette = colors(ui);
     let mut height = s.editor.height.unwrap_or(157.);
     let available = chrome::workspace_height(ui, s) - SPLITTER;
     let filters_height = FILTER_HEIGHT + 1.;
@@ -69,9 +68,9 @@ pub fn workspace(ui: &mut Ui<'_>, s: &mut State, history_height: Option<f32>) {
     let mut t = ui.theme();
     t.radius = 1.;
     t.control_height_sm = 20.;
-    t.border = BORDER;
+    t.border = palette.border;
     t.font_size_sm = 12.;
-    t.background = WHITE;
+    t.background = palette.background;
     ui.with_theme(t, |ui| {
         filters(ui, s);
         if !s.prepare_views(ui) {
@@ -141,7 +140,8 @@ pub(super) fn file_menus(
 }
 
 fn filters(ui: &mut Ui<'_>, s: &mut State) {
-    let bar = ui.row().w_fill().h(FILTER_HEIGHT).bg(BAR);
+    let palette = colors(ui);
+    let bar = ui.row().w_fill().h(FILTER_HEIGHT).bg(palette.bar);
     bar.gap(4).px(4).children(|ui| {
         file_menus(ui, &mut s.editor.by_path, &mut s.editor.short_paths, false);
         if !s.repo.status.resolved.is_empty()
@@ -154,7 +154,7 @@ fn filters(ui: &mut Ui<'_>, s: &mut State) {
             control_height_sm: 24.,
             font_size_sm: 11.,
             radius: 0.,
-            border: Color::hex(0x999999),
+            border: palette.shade(0x999999, 0x8397b0),
             ..ui.theme()
         };
         if ui.with_theme(search, |ui| {
@@ -262,12 +262,13 @@ fn options(ui: &mut Ui<'_>, s: &mut State, amendable: bool) {
     });
 }
 fn panel(ui: &mut Ui<'_>, s: &mut State) {
+    let palette = colors(ui);
     let amendable = !s.repo.current().oid.is_empty()
         && s.repo.current().merge.is_none()
         && !s.repo.current().rebasing;
     ui.column()
         .fill()
-        .bg(BAR)
+        .bg(palette.bar)
         .px(10)
         .py(5)
         .gap(4)
@@ -275,7 +276,7 @@ fn panel(ui: &mut Ui<'_>, s: &mut State) {
             ui.row().w_fill().h(26).gap(6).children(|ui| {
                 ui.row()
                     .size(25, 25)
-                    .bg(Color::hex(0xc6c6c6))
+                    .bg(palette.shade(0xc6c6c6, 0x54657b))
                     .center()
                     .children(|ui| {
                         ui.icon(I::User).size(21).text_color(WHITE);
@@ -283,17 +284,19 @@ fn panel(ui: &mut Ui<'_>, s: &mut State) {
                 ui.text(&s.repo.author).font_bold().w_fill().truncate();
                 if let Some(label) = s.busy_label() {
                     ui.text(format_args!("正在{label}…"))
-                        .text_color(BLUE)
+                        .text_color(palette.blue)
                         .text_size(12);
                 }
                 if s.editor.options.skip_hooks {
-                    ui.text("绕过钩子").text_color(RED).text_size(12);
+                    ui.text("绕过钩子").text_color(palette.red).text_size(12);
                 }
                 if s.editor.options.sign {
-                    ui.text("签名提交").text_color(BLUE).text_size(12);
+                    ui.text("签名提交").text_color(palette.blue).text_size(12);
                 }
                 if s.editor.pull_request {
-                    ui.text("推送后打开 GitHub").text_color(BLUE).text_size(12);
+                    ui.text("推送后打开 GitHub")
+                        .text_color(palette.blue)
+                        .text_size(12);
                 }
                 options(ui, s, amendable);
             });
@@ -333,7 +336,9 @@ fn panel(ui: &mut Ui<'_>, s: &mut State) {
                             && status.head.merge.is_none()
                             && !s.editor.options.amend);
                     if status.conflicts != 0 {
-                        ui.text("请先解决冲突").text_color(RED).text_size(12);
+                        ui.text("请先解决冲突")
+                            .text_color(palette.red)
+                            .text_size(12);
                     }
                     if ui
                         .button("提交")
@@ -365,6 +370,7 @@ fn submit(s: &mut State) {
     }));
 }
 pub fn dialogs(ui: &mut Ui<'_>, s: &mut State) {
+    let palette = colors(ui);
     ui.dialog("confirm-commit")
         .title("确认提交选项")
         .children(|ui| {
@@ -376,7 +382,7 @@ pub fn dialogs(ui: &mut Ui<'_>, s: &mut State) {
             );
             if !s.editor.search.trim().is_empty() {
                 ui.text("提交会包含整个暂存区，包括当前搜索结果中未显示的文件。")
-                    .text_color(RED)
+                    .text_color(palette.red)
                     .w_fill();
             }
             if s.editor.options.amend {
@@ -385,12 +391,12 @@ pub fn dialogs(ui: &mut Ui<'_>, s: &mut State) {
                     git::short(&s.repo.current().oid)
                 ))
                 .w_fill()
-                .text_color(RED);
+                .text_color(palette.red);
             }
             if s.editor.options.skip_hooks {
                 ui.text("本次将跳过 pre-commit 和 commit-msg 钩子。")
                     .w_fill()
-                    .text_color(RED);
+                    .text_color(palette.red);
             }
             if s.editor.push {
                 ui.text(format_args!(
@@ -413,7 +419,7 @@ pub fn dialogs(ui: &mut Ui<'_>, s: &mut State) {
                 .font_semibold()
                 .w_fill();
             ui.text("该区块未暂存的修改将永久丢失，其他区块会保留。")
-                .text_color(RED)
+                .text_color(palette.red)
                 .w_fill();
             if dialogs::buttons(ui, "discard-hunk", "确认丢弃", s.locked()) {
                 s.request(Job::Write(Action::Hunk(git::HunkOp::Discard, hunk.clone())));

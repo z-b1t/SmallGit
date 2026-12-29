@@ -47,6 +47,7 @@ pub enum Compare {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub dark: bool,
     pub git_path: String,
     pub merge: MergeMode,
     pub pull: PullMode,
@@ -74,6 +75,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            dark: false,
             git_path: String::new(),
             merge: MergeMode::default(),
             pull: PullMode::default(),

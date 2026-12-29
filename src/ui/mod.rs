@@ -1,5 +1,6 @@
 mod changes;
 mod chrome;
+mod colors;
 mod composer;
 mod dialogs;
 mod external;
@@ -15,6 +16,7 @@ mod tabs;
 #[path = "../../tests/ui/mod.rs"]
 mod tests;
 
+use colors::colors;
 use cpui::{App, Bitmap, Color, IconName as I, Key, Options, Shortcut, Theme, Ui};
 use smallgit::git::{self, Action, File, Git, Network, Patch, Repo, Scope, Source};
 use smallgit::settings::Settings;
@@ -29,17 +31,6 @@ static APP_ICON: LazyLock<Bitmap> = LazyLock::new(|| {
 });
 
 const WHITE: Color = Color::hex(0xffffff);
-const PANEL: Color = Color::hex(0xf5f7fa);
-const LINE: Color = Color::hex(0xd7dfe9);
-const HOVER: Color = Color::hex(0xe8f1ff);
-const INK: Color = Color::hex(0x192e4d);
-const BLUE: Color = Color::hex(0x155ec1);
-const MUTED: Color = Color::hex(0x566882);
-const SELECT: Color = Color::hex(0x2079dd);
-const TEAL: Color = Color::hex(0x008369);
-const VIOLET: Color = Color::hex(0x7653c9);
-const RED: Color = Color::hex(0xbf3942);
-const HEADER: Color = Color::hex(0x0b489f);
 const MENU_HEIGHT: u32 = 32;
 const TAB_HEIGHT: u32 = 30;
 const TOOLBAR_HEIGHT: u32 = 58;
@@ -94,22 +85,18 @@ impl Desktop {
     }
 }
 
-fn theme() -> Theme {
-    let mut t = Theme::light().compact();
-    t.background = WHITE;
-    t.foreground = INK;
-    t.border = LINE;
-    t.accent = BLUE;
-    t.radius = 3.;
-    t.font_size = 13.;
-    t.font_size_sm = 12.;
-    t
-}
 fn rule(ui: &mut Ui<'_>) {
-    ui.row().w_fill().h(1).bg(LINE).children(|_| {});
+    let palette = colors(ui);
+    ui.row().w_fill().h(1).bg(palette.line).children(|_| {});
 }
 fn divider(ui: &mut Ui<'_>) {
-    ui.column().w(1).h(15).mx(4).bg(LINE).children(|_| {});
+    let palette = colors(ui);
+    ui.column()
+        .w(1)
+        .h(15)
+        .mx(4)
+        .bg(palette.line)
+        .children(|_| {});
 }
 fn center(ui: &mut Ui<'_>, text: &str) {
     ui.column().fill().p(12).center().children(|ui| {
@@ -146,6 +133,7 @@ impl App for Desktop {
     }
 
     fn ui(&mut self, ui: &mut Ui<'_>) {
+        let palette = colors(ui);
         // Keep notifications clear of the draggable menu, tabs and bottom controls.
         ui.set_toast_position(cpui::ToastPosition::BottomCenter);
         ui.set_toast_insets(cpui::Edges {
@@ -200,6 +188,8 @@ impl App for Desktop {
             "apply",
             "discard",
             "close-tab",
+            "rename-workspace",
+            "delete-workspace",
         ]
         .iter()
         .any(|k| ui.is_dialog_open(*k));
@@ -317,7 +307,7 @@ impl App for Desktop {
             });
             if !docked && self.tabs.library.visible {
                 let (w, h) = ui.window_size();
-                let y = (MENU_HEIGHT + if s.ready() { TAB_HEIGHT } else { 0 }) as f32;
+                let y = (MENU_HEIGHT + TAB_HEIGHT) as f32;
                 let x = w - library::WIDTH;
                 if ui.input().pressed
                     && ui.input().pointer.is_some_and(|(px, py)| px < x && py >= y)
@@ -328,7 +318,7 @@ impl App for Desktop {
                         .disabled(switching)
                         .w(library::WIDTH)
                         .h(h - y)
-                        .bg(PANEL)
+                        .bg(palette.panel)
                         .shadow_md()
                         .children_with_response(|ui| self.tabs.panel(ui, s, false));
                 }
@@ -339,6 +329,7 @@ impl App for Desktop {
         dialogs::show(ui, s);
         self.preferences.show(ui, s, &mut self.tabs);
         self.tabs.finish(ui, s);
+        self.tabs.finish_workspace(ui, s);
         self.fetch
             .tick(ui, s, modal || ui.is_dialog_open("settings"));
         // A dialog can enqueue a write after the footer has been drawn.
@@ -356,8 +347,8 @@ impl App for Desktop {
                 .w_fill();
             }
             if let Some(error) = &self.save_error {
-                ui.text(format_args!("无法保存标签记录。{error}"))
-                    .text_color(RED)
+                ui.text(format_args!("无法保存工作区。{error}"))
+                    .text_color(palette.red)
                     .w_fill();
             }
             if dialogs::buttons(ui, "exit", "仍然退出", s.writing()) {
@@ -414,14 +405,14 @@ pub(super) fn run(path: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error
         Some(instance) => instance,
         None => return Ok(()),
     };
+    let desktop = Desktop::new(path);
     let options = Options::new("SmallGit")
         .fonts(fonts())
         .icon(APP_ICON.clone())
-        .theme(theme())
+        .theme(colors::theme(desktop.state.settings.dark))
         .decorations(!cfg!(windows))
         .size(1390, 860)
         .min_size(960, 620);
-    let desktop = Desktop::new(path);
     #[cfg(windows)]
     let desktop = Desktop {
         instance,

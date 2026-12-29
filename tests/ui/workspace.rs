@@ -285,10 +285,11 @@ fn menu_bar_supports_dragging_and_window_controls() {
     ctx.frame(&mut target, &mut app);
     ctx.frame(&mut target, &mut app);
     let pixels = &target.snapshot().pixels;
-    for y in [0, 15, 31] {
+    for y in [0, 15, 31, 40] {
         assert_eq!(pixels[y * 1000 + 500] & 0xffffff, 0x0b489f);
     }
-    assert_eq!(pixels[40 * 1000 + 500] & 0xffffff, 0xffffff);
+    let body = (MENU_HEIGHT + TAB_HEIGHT) as usize;
+    assert_eq!(pixels[body * 1000 + 500] & 0xffffff, 0xffffff);
     ctx.input.pointer = Some((500., 15.));
     ctx.input.pressed = true;
     ctx.frame(&mut target, &mut app);
