@@ -351,13 +351,12 @@ fn panel(ui: &mut Ui<'_>, s: &mut State) {
                     {
                         if s.editor.options.amend
                             || s.editor.options.skip_hooks
-                            || s.editor.push
                             || !s.editor.search.trim().is_empty()
                         {
                             ui.open_dialog("confirm-commit");
-                        } else {
-                            submit(s);
+                            return;
                         }
+                        submit(s);
                     }
                 });
             });
