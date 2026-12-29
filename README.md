@@ -110,11 +110,11 @@ bash scripts/package-macos.sh
 
 ## 发布 Windows 和 macOS 版本
 
-在包含 `.github/workflows/release.yml` 的分支上更新 `Cargo.toml`、`Cargo.lock` 和相关文档，提交并推送。确认待发布的提交后，推送与项目版本一致的 `vX.Y.Z` 标签。以下示例以 0.5.4 为发布版本。
+在包含 `.github/workflows/release.yml` 的分支上更新 `Cargo.toml` 和 `Cargo.lock`，在 `docs/releases/vX.Y.Z.md` 记录新增功能、功能调整和 Bug 修复，提交并推送。发布流程会将对应版本的说明放在下载与安装信息之前。以下以 0.5.5 为例。
 
 ```bash
-git tag v0.5.4
-git push origin refs/tags/v0.5.4
+git tag v0.5.5
+git push origin refs/tags/v0.5.5
 ```
 
 发布工作流会分别测试并打包 Windows x64 和 macOS arm64 版本，校验两个 ZIP，再将它们和 `SHA256SUMS.txt` 一起上传到同一个 GitHub Release。普通分支推送不会创建 Release。
