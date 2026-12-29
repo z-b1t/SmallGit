@@ -28,8 +28,9 @@ fn titles(w: &WindowTest) -> Vec<String> {
         .iter()
         .filter(|(_, n)| {
             n.role() == Role::Label
+                && n.label() != Some("切换工作区")
                 && n.bounds()
-                    .is_some_and(|r| r.x0 >= 180. && r.y0 >= top && r.y1 <= top + TAB_HEIGHT as f64)
+                    .is_some_and(|r| r.y0 >= top && r.y1 <= top + TAB_HEIGHT as f64)
         })
         .filter_map(|(_, n)| n.value().map(str::to_owned))
         .collect()
@@ -40,7 +41,14 @@ fn workspaces_keep_separate_tabs_and_in_memory_drafts() {
     let (tmp, g) = fixture();
     saved_tabs(&tmp.0, &g, &["other"]);
     let mut w = launch(&tmp.0, None);
-    assert!(has_label(&w, "工作区  TapTap"));
+    let workspace = |w: &WindowTest, name: &str| {
+        w.ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some("切换工作区") && n.value() == Some(name))
+    };
+    assert!(workspace(&w, "TapTap"));
     w.app.state.draft = "第一个仓库的草稿".into();
     w.click_control(Role::Label, "other");
     w.app.state.draft = "第二个仓库的草稿".into();
@@ -48,10 +56,10 @@ fn workspaces_keep_separate_tabs_and_in_memory_drafts() {
     w.settle();
     w.click_control(Role::MenuItem, "新建工作区");
     assert!(!w.app.state.ready());
-    assert!(has_label(&w, "未命名工作区"));
+    assert!(workspace(&w, "未命名"));
     w.app.state.open_path(tmp.0.join("other"));
     w.wait();
-    assert!(has_label(&w, "工作区  other"));
+    assert!(workspace(&w, "other"));
     assert!(w.app.state.draft.is_empty());
     w.click(75., 47.);
     w.click_control(Role::MenuItem, "重命名当前工作区…");
@@ -62,7 +70,7 @@ fn workspaces_keep_separate_tabs_and_in_memory_drafts() {
     w.frame();
     w.click_control(Role::Button, "确定");
     w.settle();
-    assert!(has_label(&w, "工作区  工具"));
+    assert!(workspace(&w, "工具"));
     assert_eq!(w.app.tabs.drafts(&w.app.state), 2);
     w.click(75., 47.);
     w.settle();
@@ -86,7 +94,7 @@ fn workspaces_keep_separate_tabs_and_in_memory_drafts() {
     assert_eq!(titles(&w), ["other"]);
     w.ctx.input.shortcuts.push(Shortcut::command('w'));
     w.wait();
-    assert!(has_label(&w, "工作区  工具"));
+    assert!(workspace(&w, "工具"));
     w.click(75., 47.);
     w.click_control(Role::MenuItem, "删除当前工作区…");
     w.settle();
@@ -278,7 +286,11 @@ fn reopening_a_suspended_tab_restores_the_filtered_commit_and_file() {
     let mut w = launch(&tmp.0, Some(git.root.clone()));
     w.app.state.scope_ref(Some("refs/heads/main".into()));
     w.wait();
-    w.app.state.query = "sample".into();
+    w.app
+        .state
+        .filter
+        .selected_authors
+        .insert("示例用户 A".into());
     w.app.state.reindex();
     w.app.state.draft = "保存草稿".into();
     let src = w.app.state.history_source().unwrap();
@@ -297,7 +309,7 @@ fn reopening_a_suspended_tab_restores_the_filtered_commit_and_file() {
     w.wait();
     assert_eq!(titles(&w), ["TapTap", "other"]);
     assert_eq!(w.app.state.repo.scope, scope);
-    assert_eq!(w.app.state.query, "sample");
+    assert!(w.app.state.filter.selected_authors.contains("示例用户 A"));
     assert_eq!(w.app.state.draft, "保存草稿");
     assert_eq!(w.app.state.commit, Some(0));
     assert_eq!(w.app.state.selected_file().unwrap().path, "b");
@@ -503,24 +515,26 @@ fn dragging_the_active_tab_left_keeps_the_visible_range() {
     w.screen = Offscreen::new(1140., 620., 1.).unwrap();
     w.wait();
     assert_eq!(titles(&w), ["one", "two", "three", "four", "five", "six"]);
+    let first = w.control_rect(Role::Label, "one", 0);
     let start = w.control_rect(Role::Label, "six", 0);
-    w.ctx.input.pointer = Some((940., 47.));
+    let right = start.x0 as f32 + 5.;
+    w.ctx.input.pointer = Some((right, 47.));
     w.ctx.input.pressed = true;
     w.ctx.input.down = true;
     w.frame();
     let now = Instant::now();
     w.ctx.input.time = Some(now);
-    w.ctx.input.pointer = Some((940., 220.));
+    w.ctx.input.pointer = Some((right, 220.));
     w.frame();
     assert_eq!(w.control_rect(Role::Label, "six", 0), start);
     w.ctx.input.pointer = Some((50., 260.));
     w.frame();
     let moved = w.control_rect(Role::Label, "six", 0);
-    assert!((180.0..280.0).contains(&moved.x0));
+    assert_eq!(moved.x0, first.x0);
     assert_eq!(moved.y0, start.y0);
     w.ctx.input.time = Some(now + Duration::from_millis(60));
     w.frame();
-    assert!(w.control_rect(Role::Label, "one", 0).x0 > 280.);
+    assert!(w.control_rect(Role::Label, "one", 0).x0 > first.x0 + 60.);
     w.screenshot("tab-outside-strip");
     w.ctx.input.down = false;
     w.ctx.input.released = true;
@@ -532,14 +546,14 @@ fn dragging_the_active_tab_left_keeps_the_visible_range() {
     assert_eq!(titles(&w), ["six", "one", "two", "three", "four", "five"]);
     assert_eq!(w.app.state.repo.name(), "six");
 
-    w.ctx.input.pointer = Some((230., 47.));
+    w.ctx.input.pointer = Some((first.x0 as f32 + 5., 47.));
     w.ctx.input.pressed = true;
     w.ctx.input.down = true;
     w.frame();
-    w.ctx.input.pointer = Some((940., 15.));
+    w.ctx.input.pointer = Some((right, 15.));
     w.frame();
     let moved = w.control_rect(Role::Label, "six", 0);
-    assert!(moved.x0 > 880.);
+    assert!((moved.x0 - start.x0).abs() < 1.);
     assert_eq!(moved.y0, start.y0);
     w.ctx.input.keys.push(Key::Escape);
     w.frame();

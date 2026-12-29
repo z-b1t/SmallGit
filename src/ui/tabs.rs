@@ -18,6 +18,13 @@ const TAB_COLORS: [(&str, u32); 8] = [
 
 pub(super) fn parked_bytes(tab: &State) -> usize {
     preload::estimate_bytes(&tab.repo, &tab.patch)
+        + tab
+            .search
+            .page
+            .log
+            .iter()
+            .map(|c| 512 + c.subject.len() + c.author.len() + c.parents.len() * 80)
+            .sum::<usize>()
         + tab.details.info.message.len()
         + tab.files.iter().map(preload::file_bytes).sum::<usize>()
         + (tab.files.capacity() - tab.files.len()) * size_of::<File>()
@@ -91,7 +98,7 @@ impl TabLoad {
 pub struct Tabs {
     pub library: library::Library,
     pub(super) workspaces: Workspaces,
-    other: Vec<State>,
+    pub(super) other: Vec<State>,
     active: usize,
     grab_x: f32,
     dragged: Option<PathBuf>,
@@ -721,6 +728,26 @@ fn tab_contents(ui: &mut Ui<'_>, repo: &Repo, active: bool, loading: bool, icon:
             .text_color(color)
             .w_fill()
             .truncate();
+        let behind = repo.status.behind;
+        if behind > 0 {
+            ui.row()
+                .h(17)
+                .px(5)
+                .gap(1)
+                .rounded(9)
+                .bg(Color::hex(0xc93546))
+                .text_color(WHITE)
+                .center()
+                .children(|ui| {
+                    ui.icon(I::ArrowDown).size(12);
+                    ui.text(behind)
+                        .aria_label(format_args!("可拉取 {behind} 个提交"))
+                        .tooltip(format_args!("可拉取 {behind} 个提交"))
+                        .text_size(11)
+                        .tabular_nums(true)
+                        .font_bold();
+                });
+        }
     });
     let (_, close) = ui
         .row()

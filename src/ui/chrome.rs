@@ -103,6 +103,7 @@ enum Tool {
     Terminal,
     Work,
     History,
+    Search,
     About,
     Close,
     Copy,
@@ -140,13 +141,11 @@ fn run(ui: &mut Ui<'_>, s: &mut State, tool: Tool) {
         Tool::Close => s.close_tab = true,
         Tool::Copy => ui.copy_text(s.repo.root.display()),
         Tool::Work | Tool::Commit => {
-            s.files_only = true;
-            if s.commit.is_some() {
-                s.select(None);
-            }
+            s.show_files();
             s.editor.focus = matches!(tool, Tool::Commit);
         }
-        Tool::History => s.files_only = false,
+        Tool::History => s.show_history(),
+        Tool::Search => s.show_search(),
         Tool::Branch => s.forms.open_branch(ui, None, None),
         Tool::Remote(kind) => dialogs::open_network(ui, s, kind),
         Tool::Refresh => s.refresh(),
@@ -216,6 +215,7 @@ fn menus(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
             &[
                 ("文件状态   Ctrl+1", Work),
                 ("提交历史   Ctrl+2", History),
+                ("搜索   Ctrl+3", Search),
                 ("刷新   F5", Refresh),
             ],
         );
@@ -327,7 +327,7 @@ pub fn toolbar(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
                 .hover(|r| r.bg(palette.hover))
                 .children_with_response(|ui| {
                     let (count, badge, glyph) = match tool {
-                        Commit => (
+                        Commit if s.repo.status.has_changes() => (
                             s.repo.status.work.len() + s.repo.status.staged.len(),
                             palette.header,
                             I::PlusCircle,
@@ -335,29 +335,25 @@ pub fn toolbar(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
                         Remote(Pull) => (s.repo.status.behind, Color::hex(0xd62839), icon),
                         _ => (0, palette.header, icon),
                     };
+                    ui.icon(glyph).size(21).text_color(palette.blue);
                     if count != 0 {
-                        ui.row().h(21).gap(2).children(|ui| {
-                            ui.icon(glyph).size(19).text_color(palette.blue);
-                            ui.row()
-                                .h(15)
-                                .px(4)
-                                .self_start()
-                                .rounded(8)
-                                .bg(badge)
-                                .center()
-                                .children(|ui| {
-                                    ui.text(if count > 99 && matches!(tool, Commit) {
-                                        "99+".into()
-                                    } else {
-                                        count.to_string()
-                                    })
-                                    .text_size(10)
-                                    .text_color(WHITE)
-                                    .font_bold();
-                                });
-                        });
-                    } else {
-                        ui.icon(icon).size(21).text_color(palette.blue);
+                        let label = match tool {
+                            Commit if count > 99 => "99+".into(),
+                            _ => count.to_string(),
+                        };
+                        ui.row()
+                            .absolute()
+                            .left(width * 0.5 + 9.)
+                            .top(3)
+                            .min_w(15)
+                            .h(15)
+                            .px(3)
+                            .rounded(8)
+                            .bg(badge)
+                            .center()
+                            .children(|ui| {
+                                ui.text(label).text_size(10).text_color(WHITE).font_bold();
+                            });
                     }
                     ui.text(name).text_size(12);
                 });
@@ -563,11 +559,16 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
                 ui.icon(I::Layers).size(16);
                 ui.text("工作区").font_semibold();
             });
-        for (icon, name, files) in [
-            (I::FileGit, "文件状态", true),
-            (I::History, "提交历史", false),
+        for (icon, name, tool, chosen) in [
+            (I::FileGit, "文件状态", Tool::Work, s.files_only),
+            (
+                I::History,
+                "提交历史",
+                Tool::History,
+                !s.files_only && !s.search.open,
+            ),
+            (I::Search, "搜索", Tool::Search, s.search.open),
         ] {
-            let chosen = s.files_only == files;
             let (_, button) = ui
                 .row()
                 .mx(7)
@@ -587,13 +588,13 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
                     ui.icon(icon).size(16);
                     ui.text(name);
                     ui.spacer();
-                    if files {
+                    if matches!(tool, Tool::Work) {
                         ui.text(s.repo.status.work.len() + s.repo.status.staged.len())
                             .text_size(12);
                     }
                 });
             if button.clicked() {
-                run(ui, s, if files { Tool::Work } else { Tool::History });
+                run(ui, s, tool);
             }
         }
         ui.column().h(10).children(|_| {});
@@ -678,7 +679,8 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
                     let r = &s.repo.refs[s.groups[k][row - 1]];
                     ui.key(&r.key, |ui| {
                         let head = r.is_current_branch(s.repo.current());
-                        let active = s.repo.scope.reference.as_ref() == Some(&r.key);
+                        let active =
+                            !s.search.open && s.repo.scope.reference.as_ref() == Some(&r.key);
                         let (_, entry) = ui
                             .row()
                             .h(27)
@@ -890,7 +892,7 @@ pub fn footer(ui: &mut Ui<'_>, s: &State) {
                 }
                 divider(ui);
                 if let Some(i) = s.commit {
-                    ui.text(format_args!("历史提交 {}", git::short(&s.repo.log[i].oid)));
+                    ui.text(format_args!("历史提交 {}", git::short(&s.log()[i].oid)));
                 } else {
                     ui.text(format_args!(
                         "已暂存 {}    未暂存 {}",

@@ -874,7 +874,7 @@ fn performance(ui: &mut Ui<'_>, v: &mut Settings) {
         choice(
             ui,
             "自动获取远程更新",
-            "仅对当前仓库执行 Fetch，不合并或推送。",
+            "依次获取当前工作区所有仓库的远程更新，不合并或推送。",
             &mut v.fetch_minutes,
             &[
                 (0, "关闭"),

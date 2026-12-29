@@ -228,6 +228,75 @@ fn template_and_cache_changes_preserve_drafts_and_reset_after_commit() {
 }
 
 #[test]
+fn repository_badge_updates_in_background_without_pulling() {
+    let (tmp, g) = fixture();
+    let (_remote_tmp, remote) = fixture();
+    remote
+        .read(&["commit", "--allow-empty", "-qm", "first"])
+        .unwrap();
+    g.read(&["remote", "add", "origin", remote.root.to_str().unwrap()])
+        .unwrap();
+    g.read(&["fetch", "origin"]).unwrap();
+    g.read(&["switch", "-C", "main", "origin/main"]).unwrap();
+    let head = g.status().unwrap().head;
+    let foreground = tmp.0.join("foreground");
+    g.read(&["init", "-q", "-b", "main", foreground.to_str().unwrap()])
+        .unwrap();
+    fs::write(
+        tmp.0.join("tabs.txt"),
+        format!("0\n{}\n{}", foreground.display(), g.root.display()),
+    )
+    .unwrap();
+    let settings = Settings {
+        fetch_minutes: 5,
+        preload: false,
+        ..Default::default()
+    };
+    fs::write(
+        tmp.0.join("settings.toml"),
+        toml::to_string(&settings).unwrap(),
+    )
+    .unwrap();
+    remote
+        .read(&["commit", "--allow-empty", "-qm", "second"])
+        .unwrap();
+    g.read(&["fetch", "origin"]).unwrap();
+    let mut w = window(&tmp.0, None);
+    let wait_for = |w: &mut WindowTest, count: usize| {
+        let start = Instant::now();
+        while w.app.tabs.other[0].repo.status.behind != count {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(15));
+            w.frame();
+        }
+        w.frame();
+        w.control_rect(Role::Label, &format!("可拉取 {count} 个提交"), 0);
+    };
+    wait_for(&mut w, 1);
+    remote
+        .read(&["commit", "--allow-empty", "-qm", "third"])
+        .unwrap();
+    w.app.tabs.other[0].next_fetch = Some(Duration::ZERO);
+    wait_for(&mut w, 2);
+    assert_eq!(w.app.state.repo.name(), "foreground");
+    assert_eq!(g.status().unwrap().head, head);
+    w.screenshot("tab-behind");
+    w.click_control(Role::Label, "TapTap");
+    assert_eq!(w.app.state.repo.status.behind, 2);
+    g.read(&["merge", "--ff-only", "origin/main"]).unwrap();
+    w.app.state.refresh();
+    w.wait();
+    assert_eq!(w.app.state.repo.status.behind, 0);
+    assert!(
+        !w.ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some("可拉取 2 个提交"))
+    );
+}
+
+#[test]
 fn scheduled_fetch_updates_tracking_ref_only() {
     let (tmp, g) = fixture();
     let remote = tmp.0.join("remote");

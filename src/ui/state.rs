@@ -25,6 +25,7 @@ pub enum Job {
     Refresh(Box<git::HistoryQuery>, Focus, Option<Box<git::Status>>),
     Tab(Box<tabs::TabLoad>),
     History(Box<git::HistoryQuery>, Focus),
+    Search(git::Search, usize),
     Clone(String, PathBuf),
     Inspect(File),
     InspectConflict(Arc<git::Status>, String, git::ConflictOp),
@@ -53,6 +54,7 @@ impl Job {
             Self::Publish(..) => "推送本次提交",
             Self::Load(_, _, Focus::New) => "打开仓库",
             Self::History(..) | Self::Load(_, _, Focus::Branch) => "读取历史",
+            Self::Search(..) => "搜索提交",
             Self::Load(..) | Self::Refresh(..) => "刷新仓库",
             Self::Clone(..) => "克隆仓库",
             Self::Inspect(_) | Self::InspectConflict(..) | Self::InspectBatch(..) => "核对文件版本",
@@ -109,6 +111,7 @@ enum Outcome {
     Loaded(Box<Repo>, Focus),
     ReuseHistory(Box<Repo>, Focus),
     History(Box<git::HistoryPage>, Focus),
+    Search(git::SearchPage, usize),
     Confirm(git::DiscardPlan),
     Conflict(Box<git::ConflictPlan>),
     Batch(Box<git::DiscardBatch>),
@@ -203,9 +206,10 @@ pub struct State {
     history_path: Option<String>,
     pub patch: Patch,
     pub files_only: bool,
-    pub query: String,
-    pub filter: String,
-    pub matches: Vec<usize>,
+    pub search: history::Search,
+    pub filter: history::Filter,
+    pub find: history::Find,
+    pub history_rows: Vec<usize>,
     pub jump: bool,
     pub open: [bool; 5],
     pub selected_module: Option<String>,
@@ -242,9 +246,10 @@ impl Default for State {
             history_path: None,
             patch: Patch::default(),
             files_only: false,
-            query: String::new(),
-            filter: String::new(),
-            matches: Vec::new(),
+            search: Default::default(),
+            filter: Default::default(),
+            find: Default::default(),
+            history_rows: Vec::new(),
             jump: false,
             open: [true, true, true, false, true],
             selected_module: None,
@@ -445,7 +450,7 @@ impl State {
         Resume {
             commit: self
                 .commit
-                .and_then(|i| self.repo.log.get(i))
+                .and_then(|i| self.log().get(i))
                 .map(|c| c.oid.clone()),
             file: self
                 .selected_path()
@@ -462,7 +467,7 @@ impl State {
         self.last_used = std::time::Instant::now();
         // Don't keep large snapshots just to speed up a future tab change.
         let status = &self.repo.status;
-        if self.repo.log.len() > 2_000
+        if self.repo.log.len() + self.search.page.log.len() > 2_000
             || self.repo.refs.len() > 4_096
             || status.work.len() + status.staged.len() + self.files.len() > 4_096
             || self.patch.lines.len() > 4_096
@@ -486,7 +491,9 @@ impl State {
         self.files = Vec::new();
         self.details = Default::default();
         self.patch = Patch::default();
-        self.matches = Vec::new();
+        self.search.page = Default::default();
+        self.history_rows = Vec::new();
+        self.find.hits = Vec::new();
         self.groups = Default::default();
         self.indices = Default::default();
         self.pending_views = None;
@@ -496,6 +503,7 @@ impl State {
             scope: std::mem::take(&mut self.repo.scope),
             status: git::Status {
                 head: self.repo.status.head.clone(),
+                behind: self.repo.status.behind,
                 ..Default::default()
             }
             .into(),
@@ -560,6 +568,45 @@ impl State {
             Focus::Branch,
         );
     }
+    pub fn log(&self) -> &[git::Commit] {
+        match self.search.open {
+            true => &self.search.page.log,
+            false => &self.repo.log,
+        }
+    }
+    pub fn show_search(&mut self) {
+        self.search.focus = true;
+        if self.search.open {
+            return;
+        }
+        self.search.previous = self.commit.map(|i| self.repo.log[i].oid.clone());
+        self.files_only = false;
+        self.search.open = true;
+        self.reset_search(Duration::ZERO);
+    }
+    pub fn show_history(&mut self) {
+        self.files_only = false;
+        if !self.search.open {
+            return;
+        }
+        self.search.close();
+        let old = self.search.previous.take();
+        self.select(old.and_then(|id| self.repo.log.iter().position(|c| c.oid == id)));
+        self.jump = true;
+    }
+    pub fn show_files(&mut self) {
+        self.files_only = true;
+        if self.search.open || self.commit.is_some() {
+            self.search.close();
+            self.select(None);
+        }
+    }
+    pub fn reset_search(&mut self, due: Duration) {
+        self.search.page = Default::default();
+        self.search.due = self.search.has_query().then_some(due);
+        self.select(None);
+        self.jump = true;
+    }
     fn selected_path(&self) -> Option<(Source, String)> {
         self.selected
             .as_ref()
@@ -579,7 +626,7 @@ impl State {
         }
     }
     pub fn history_source(&self) -> Option<Source> {
-        let c = self.repo.log.get(self.commit?)?;
+        let c = &self.log()[self.commit?];
         Some(Source::History {
             oid: c.oid.clone(),
             parent: c.parents.first().cloned(),
@@ -616,54 +663,57 @@ impl State {
         if let Some(src) = self.history_source() {
             self.history_path = previous.and_then(|(old, path)| (old == src).then_some(path));
             self.request(Job::Files(src));
-        } else {
-            if let Some((old, name)) = previous {
-                let mut sources = [Source::Work, Source::Index];
-                if old == Source::Index {
-                    sources.reverse();
-                }
-                for source in sources {
-                    let matches = self.editor.file_filter();
-                    if let Some(i) = self
-                        .list(&source)
-                        .iter()
-                        .position(|f| f.path == name && matches(f))
-                    {
-                        self.choose(source, i);
-                        return;
-                    }
-                }
+            return;
+        }
+        if self.search.open {
+            return;
+        }
+        if let Some((old, name)) = previous {
+            let mut sources = [Source::Work, Source::Index];
+            if old == Source::Index {
+                sources.reverse();
             }
-            let status = &self.repo.status;
-            let filtered = !self.editor.search.trim().is_empty();
-            if filtered && status.work.len() + status.staged.len() >= changes::ASYNC_FILES {
-                // The background index will select the first match.
-                return;
-            }
-            for source in [Source::Work, Source::Index] {
-                let first = if filtered {
-                    self.file_view(&source).included.iter().position(|&v| v)
-                } else {
-                    (!self.list(&source).is_empty()).then_some(0)
-                };
-                if let Some(i) = first {
+            for source in sources {
+                let matches = self.editor.file_filter();
+                if let Some(i) = self
+                    .list(&source)
+                    .iter()
+                    .position(|f| f.path == name && matches(f))
+                {
                     self.choose(source, i);
                     return;
                 }
             }
         }
+        let status = &self.repo.status;
+        let filtered = !self.editor.search.trim().is_empty();
+        if filtered && status.work.len() + status.staged.len() >= changes::ASYNC_FILES {
+            // The background index will select the first match.
+            return;
+        }
+        for source in [Source::Work, Source::Index] {
+            let first = if filtered {
+                self.file_view(&source).included.iter().position(|&v| v)
+            } else {
+                (!self.list(&source).is_empty()).then_some(0)
+            };
+            if let Some(i) = first {
+                self.choose(source, i);
+                return;
+            }
+        }
     }
     pub fn reindex(&mut self) {
-        self.filter = self.query.trim().to_lowercase();
-        let mut scratch = String::new();
-        self.matches = self
-            .repo
-            .log
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| c.matches(&self.filter, &mut scratch))
-            .map(|(i, _)| i)
-            .collect();
+        self.history_rows.clear();
+        self.find.hits.clear();
+        self.append_history(0);
+    }
+    fn append_history(&mut self, start: usize) {
+        let first = self.history_rows.len();
+        self.filter
+            .append(&self.repo.log, start, &mut self.history_rows);
+        self.find
+            .append(&self.repo.log, &self.history_rows[first..]);
     }
     pub fn install(&mut self, repo: Repo, focus: Focus) {
         self.editor.marked.clear();
@@ -683,15 +733,26 @@ impl State {
             }
             self.files_only = false;
         }
+        let refresh_search = self.search.open
+            && (self.search.page.log.is_empty()
+                || self.repo.current() != repo.current()
+                || self.repo.refs != repo.refs);
         self.repo = repo;
         self.indices = Default::default();
         self.pending_views = None;
         self.groups = Default::default();
+        if refresh_search && focus == Focus::Keep {
+            self.reindex();
+            self.reset_search(Duration::ZERO);
+            return;
+        }
         self.focus_history(focus, old, last);
     }
     fn focus_history(&mut self, focus: Focus, old: Option<String>, last: Option<(Source, String)>) {
         if focus != Focus::Keep {
-            self.query.clear();
+            self.search.close();
+            self.filter = Default::default();
+            self.find = Default::default();
             self.jump = true;
         }
         self.max_column = self
@@ -704,15 +765,15 @@ impl State {
         self.reindex();
         match focus {
             Focus::Keep => {
-                let id = old.and_then(|id| self.repo.log.iter().position(|c| c.oid == id));
+                let id = old.and_then(|id| self.log().iter().position(|c| c.oid == id));
                 // The file list and diff of the same commit and parent are
                 // immutable. Keep them on screen across background refreshes.
                 if let Some(i) = id
                     && let Some((Source::History { oid, parent }, _)) = &last
                     && self.selected.is_some()
                     && self.patch.note != "读取差异…"
-                    && self.repo.log[i].oid == *oid
-                    && self.repo.log[i].parents.first() == parent.as_ref()
+                    && self.log()[i].oid == *oid
+                    && self.log()[i].parents.first() == parent.as_ref()
                 {
                     self.commit = Some(i);
                 } else {
@@ -857,7 +918,7 @@ impl State {
             Ok(Outcome::History(page, focus)) => {
                 let loaded = self.repo.log.len();
                 let append = page.append;
-                let old = self.commit.map(|i| self.repo.log[i].oid.clone());
+                let old = self.commit.map(|i| self.log()[i].oid.clone());
                 let last = self.selected_path();
                 self.repo.apply_page(*page);
                 if append {
@@ -868,11 +929,7 @@ impl State {
                             .max()
                             .unwrap_or(0),
                     );
-                    let mut scratch = String::new();
-                    self.matches.extend(
-                        (loaded..self.repo.log.len())
-                            .filter(|&i| self.repo.log[i].matches(&self.filter, &mut scratch)),
-                    );
+                    self.append_history(loaded);
                     if self.patch.note == "读取差异…"
                         || (self.commit.is_some() && self.files.is_empty())
                     {
@@ -880,6 +937,13 @@ impl State {
                     }
                 } else {
                     self.focus_history(focus, old, last);
+                }
+            }
+            Ok(Outcome::Search(page, skip)) => {
+                self.search.page.log.extend(page.log);
+                self.search.page.next = page.next;
+                if skip == 0 && !self.search.page.log.is_empty() {
+                    self.select(Some(0));
                 }
             }
             Ok(Outcome::Files(files, info)) => {
@@ -893,6 +957,14 @@ impl State {
                         .history_path
                         .take()
                         .and_then(|p| view.rows.iter().copied().find(|&i| self.files[i].path == p))
+                        .or_else(|| {
+                            let pattern = self.search.file_pattern()?;
+                            view.rows.iter().copied().find(|&i| {
+                                let file = &self.files[i];
+                                pattern.is_match(&file.path)
+                                    || file.old.as_ref().is_some_and(|p| pattern.is_match(p))
+                            })
+                        })
                         .or_else(|| view.rows.first().copied());
                     if let Some(i) = index {
                         self.choose(src, i);
@@ -913,7 +985,8 @@ impl State {
                     self.pending_views = None;
                     self.editor.marked.clear();
                     tabs.library.update(&self.repo);
-                    self.query.clear();
+                    self.filter = Default::default();
+                    self.find = Default::default();
                     self.jump = true;
                     self.reindex();
                     self.select_with_path(None, last);
@@ -1083,6 +1156,9 @@ impl State {
                         Err(e) => Err(e),
                     }
                 }
+                Job::Search(query, skip) => git
+                    .search(query, &head, skip)
+                    .map(|page| Outcome::Search(page, skip)),
                 Job::ApplyPull(pull) => git
                     .apply_pull(pull)
                     .map(|s| Outcome::Pulled(s.map(Box::new))),

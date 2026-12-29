@@ -2,7 +2,8 @@ use super::*;
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, fs, io, path::Path};
 
-pub(super) const WIDTH: f32 = 180.;
+const BUTTON_WIDTH: f32 = 120.;
+pub(super) const WIDTH: f32 = BUTTON_WIDTH + 16.;
 
 #[derive(Default, Serialize, Deserialize)]
 pub(super) struct Workspace {
@@ -130,9 +131,9 @@ impl Workspaces {
         let palette = colors(ui);
         let (_, trigger) = ui
             .row()
-            .size(164, 26)
-            .px(8)
-            .gap(7)
+            .size(BUTTON_WIDTH, 26)
+            .px(6)
+            .gap(5)
             .rounded(5)
             .bg(palette.header.mix(Color::hex(0), 0.32))
             .border(1, Color::hex(0x83afeb))
@@ -140,11 +141,12 @@ impl Workspaces {
             .disabled(locked)
             .children_with_response(|ui| {
                 ui.icon(I::Modules).size(16).text_color(WHITE);
-                let prefix = match self.current().name.is_empty() {
-                    true => "",
-                    false => "工作区  ",
+                let name = match self.current().name.as_str() {
+                    "" => "未命名",
+                    name => name,
                 };
-                ui.text(format_args!("{prefix}{}", self.current().title()))
+                ui.text(name)
+                    .aria_label("切换工作区")
                     .font_semibold()
                     .text_color(WHITE)
                     .w_fill()

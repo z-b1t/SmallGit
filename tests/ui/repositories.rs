@@ -134,9 +134,10 @@ fn tabs_and_context_actions() {
         "Assets/Scripts/Game/PlayerInventory.cs"
     );
     w.escape();
-    w.context(90., 280.);
+    let branch = w.control_rect(Role::Label, "feature/inventory", 0);
+    w.context(90., (branch.y0 + 5.) as f32);
     w.screenshot("branch-menu");
-    w.click(164., 344.);
+    w.click_control(Role::MenuItem, "合并到当前分支…");
     w.settle();
     w.screenshot("merge");
     assert_eq!(w.app.state.forms.merge, "refs/heads/feature/inventory");
@@ -172,9 +173,11 @@ fn tabs_and_context_actions() {
     w.click_control(Role::Button, "确定");
     assert!(w.app.state.repo.status.clean());
     assert!(w.app.state.open[3]);
-    w.context(83., 483.);
+    let stash = w.app.state.repo.refs.iter().find(|r| r.group == 3).unwrap();
+    let entry = w.control_rect(Role::Label, &stash.name, 0);
+    w.context(83., (entry.y0 + 5.) as f32);
     w.screenshot("stash-menu");
-    w.click(140., 523.);
+    w.click_control(Role::MenuItem, "恢复这条贮藏…");
     w.settle();
     w.screenshot("apply");
     assert!(!w.app.state.forms.stash_oid.is_empty());
@@ -189,13 +192,13 @@ fn tabs_and_context_actions() {
     w.escape();
     w.click(440., 46.);
     assert_eq!(w.app.state.repo.name(), "测试副本");
-    w.click(577., 46.);
+    w.click(533., 46.);
     assert_eq!(w.app.state.repo.name(), "TapTap");
-    w.click(374., 46.);
+    w.click(330., 46.);
     w.escape();
     assert_eq!(w.app.state.draft, "尚未提交的说明");
     w.app.state.draft.clear();
-    w.click(374., 46.);
+    w.click(330., 46.);
     assert!(!w.app.state.ready());
 }
 
@@ -245,7 +248,8 @@ fn double_click_interrupts_history_preview() {
         screen: Offscreen::new(1400., 860., 1.).unwrap(),
     };
     w.wait();
-    w.ctx.input.pointer = Some((85., 280.));
+    let branch = w.control_rect(Role::Label, "feature", 0);
+    w.ctx.input.pointer = Some((85., (branch.y0 + 5.) as f32));
     for _ in 0..2 {
         w.ctx.input.pressed = true;
         w.frame();
@@ -255,7 +259,7 @@ fn double_click_interrupts_history_preview() {
     w.wait();
     assert_eq!(g.status().unwrap().head.branch, "feature");
     assert_eq!(w.app.state.repo.current().branch, "feature");
-    w.click(83., 307.);
+    w.click_control(Role::Label, "main");
     assert_eq!(w.app.state.repo.target().unwrap().name, "main");
     assert_eq!(g.status().unwrap().head.branch, "feature");
     w.screenshot("branch-preview");

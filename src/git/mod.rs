@@ -99,26 +99,146 @@ impl Git {
 }
 
 impl Commit {
-    // Preserve searches spanning fields without storing a second lowercased
-    // copy of every loaded commit when no search is active.
-    pub fn matches(&self, query: &str, scratch: &mut String) -> bool {
-        if query.is_empty() || self.oid.contains(query) {
-            return true;
+    pub fn matches(&self, pattern: &regex::Regex) -> bool {
+        pattern.is_match(&self.subject)
+            || pattern.is_match(&self.author)
+            || pattern.is_match(&self.oid)
+            || pattern.is_match(short(&self.oid))
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum SearchField {
+    #[default]
+    All,
+    Message,
+    Author,
+    File,
+}
+
+pub struct Search {
+    pub field: SearchField,
+    pub pattern: Option<regex::Regex>,
+    pub dates: Option<std::ops::RangeInclusive<String>>,
+}
+
+#[derive(Default)]
+pub struct SearchPage {
+    pub log: Vec<Commit>,
+    pub next: Option<usize>,
+}
+
+impl Git {
+    pub fn search(&self, query: Search, head: &Head, mut skip: usize) -> Result<SearchPage> {
+        use SearchField::*;
+        let limit = self.settings.page;
+        let files = query.pattern.is_some() && matches!(query.field, All | File);
+        let mut args = vec![
+            "log",
+            "--date-order",
+            "--no-show-signature",
+            "--no-decorate",
+            "--no-notes",
+            "--encoding=UTF-8",
+            "-z",
+            "--format=%x00%H%x00%P%x00%an%x00%ci%x00%s%x00%ae%x00%B",
+            "--branches",
+            "--remotes",
+            "--tags",
+        ];
+        match files {
+            true => args.extend([
+                "--root",
+                "--diff-merges=first-parent",
+                "--no-renames",
+                "--name-only",
+            ]),
+            false => args.push("--no-patch"),
         }
-        scratch.clear();
-        scratch.push_str(&self.oid);
-        scratch.push(' ');
-        scratch.push_str(&self.author);
-        scratch.push(' ');
-        scratch.push_str(&self.subject);
-        if scratch.is_ascii() {
-            scratch.make_ascii_lowercase();
-            scratch.contains(query)
-        } else {
-            scratch.to_lowercase().contains(query)
+        if !head.oid.is_empty() {
+            args.push(&head.oid);
+        }
+        let query = std::sync::Arc::new(query);
+        let mut page = SearchPage::default();
+        let mut batch = limit + 1;
+        loop {
+            let count = format!("-n{batch}");
+            let offset = format!("--skip={skip}");
+            let mut command = args.clone();
+            command.extend([&count, &offset, "--"]);
+            let filter = query.clone();
+            let (result, scanned) = self.stream(&command, move |pipe| {
+                let mut reader = std::io::BufReader::with_capacity(64 * 1024, pipe);
+                let mut buf = Vec::new();
+                let mut scanned = 0;
+                // An empty NUL record starts each commit. Paths between headers include
+                // both sides of renames because rename detection is disabled.
+                let mut header = status::record(&mut reader, &mut buf)?;
+                while header {
+                    let mut field = || -> Result<String> {
+                        if !status::record(&mut reader, &mut buf)? {
+                            return Err("Git 搜索输出不完整".into());
+                        }
+                        Ok(String::from_utf8_lossy(&buf).into_owned())
+                    };
+                    let oid = field()?;
+                    let parents = field()?;
+                    let author = field()?;
+                    let mut date = field()?;
+                    date.truncate(16);
+                    let subject = field()?;
+                    let email = field()?;
+                    let message = field()?;
+                    let in_range = filter.dates.as_ref().is_none_or(|r| r.contains(&date));
+                    let mut hit = filter.pattern.as_ref().is_none_or(|p| {
+                        (matches!(filter.field, All | Message)
+                            && (p.is_match(&oid) || p.is_match(&message) || p.is_match(&subject)))
+                            || (matches!(filter.field, All | Author)
+                                && (p.is_match(&author) || p.is_match(&email)))
+                    });
+                    loop {
+                        header = status::record(&mut reader, &mut buf)?;
+                        if !header || buf.is_empty() {
+                            break;
+                        }
+                        if in_range
+                            && !hit
+                            && let Some(p) = &filter.pattern
+                        {
+                            hit = p.is_match(&String::from_utf8_lossy(&buf));
+                        }
+                    }
+                    scanned += 1;
+                    if !in_range || !hit {
+                        continue;
+                    }
+                    if page.log.len() == limit {
+                        page.next = Some(skip + scanned - 1);
+                        std::io::copy(&mut reader, &mut std::io::sink())
+                            .map_err(|e| e.to_string())?;
+                        break;
+                    }
+                    page.log.push(Commit {
+                        oid,
+                        parents: parents.split_whitespace().map(str::to_owned).collect(),
+                        author,
+                        date,
+                        subject,
+                        ..Default::default()
+                    });
+                }
+                Ok((page, scanned))
+            })?;
+            if result.next.is_some() || scanned < batch {
+                return Ok(result);
+            }
+            page = result;
+            skip += scanned;
+            batch = (batch * 2).min(8192);
         }
     }
 }
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Scope {
     pub reference: Option<String>,

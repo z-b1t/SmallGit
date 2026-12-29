@@ -194,6 +194,19 @@ impl App for Desktop {
         .iter()
         .any(|k| ui.is_dialog_open(*k));
         if !s.locked() && !modal && !s.picking_folder {
+            if s.ready() && ui.shortcut_pressed(Shortcut::command('f')) {
+                match s.search.open {
+                    true => s.search.focus = true,
+                    false => {
+                        s.show_history();
+                        s.find.focus = true;
+                    }
+                }
+            }
+            if s.find.open && !s.files_only && !s.search.open && ui.key_pressed(Key::Escape) {
+                s.find.close();
+                ui.take_key(Key::Escape);
+            }
             self.pending_open
                 .extend(ui.input().dropped.first().cloned());
             if let Some(path) = self.pending_open.pop_front() {
@@ -217,12 +230,11 @@ impl App for Desktop {
             {
                 s.refresh();
             } else if s.ready() && ui.shortcut_pressed(Shortcut::command('1')) {
-                s.files_only = true;
-                if s.commit.is_some() {
-                    s.select(None);
-                }
+                s.show_files();
             } else if s.ready() && ui.shortcut_pressed(Shortcut::command('2')) {
-                s.files_only = false;
+                s.show_history();
+            } else if s.ready() && ui.shortcut_pressed(Shortcut::command('3')) {
+                s.show_search();
             }
         }
         self.focused = focused;
@@ -270,9 +282,9 @@ impl App for Desktop {
                                         composer::workspace(ui, s, None);
                                     } else {
                                         let lower = self.lower;
-                                        let height = match s.commit {
-                                            Some(_) => &mut self.detail_height,
-                                            None => &mut self.lower,
+                                        let height = match s.search.open || s.commit.is_some() {
+                                            true => &mut self.detail_height,
+                                            false => &mut self.lower,
                                         };
                                         ui.resizable(height)
                                             .vertical()
@@ -290,7 +302,9 @@ impl App for Desktop {
                                                         i,
                                                         &mut self.detail_ratio,
                                                     );
-                                                } else {
+                                                    return;
+                                                }
+                                                if !s.search.open {
                                                     composer::workspace(ui, s, Some(lower));
                                                 }
                                             });
@@ -330,8 +344,12 @@ impl App for Desktop {
         self.preferences.show(ui, s, &mut self.tabs);
         self.tabs.finish(ui, s);
         self.tabs.finish_workspace(ui, s);
-        self.fetch
-            .tick(ui, s, modal || ui.is_dialog_open("settings"));
+        self.fetch.tick(
+            ui,
+            s,
+            &mut self.tabs.other,
+            modal || ui.is_dialog_open("settings"),
+        );
         // A dialog can enqueue a write after the footer has been drawn.
         s.dispatch(ui, &self.tabs);
         if !ui.is_dialog_open("error") {

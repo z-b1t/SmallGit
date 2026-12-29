@@ -61,7 +61,7 @@ fn quick_open_selects_existing_tab_and_reopens_closed_project() {
     assert!(!w.app.tabs.library.visible);
     assert_eq!(w.app.state.draft, "原始草稿");
     assert_eq!(w.app.state.repo.name(), "TapTap");
-    w.click(577., 46.);
+    w.click(533., 46.);
     assert_eq!(w.app.tabs.library.recent().count(), 2);
     w.ctx.input.shortcuts.push(Shortcut::command('p'));
     w.wait();

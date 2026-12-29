@@ -1,6 +1,38 @@
 use super::*;
 
 #[test]
+fn search_includes_remote_history_messages_authors_and_renamed_paths() {
+    use SearchField::*;
+    let tmp = Fixture::new();
+    let g = tmp.repo();
+    change(&g, "old [1].txt", "base");
+    g.read(&["mv", "old [1].txt", "新文件.txt"]).unwrap();
+    g.read(&["commit", "-qm", "renamed", "-m", "正文关键词"])
+        .unwrap();
+    let renamed = g.text(&["rev-parse", "HEAD"]).unwrap();
+    g.read(&["update-ref", "refs/remotes/origin/feature", "HEAD"])
+        .unwrap();
+    g.read(&["switch", "--detach", "HEAD~1"]).unwrap();
+    g.read(&["branch", "-f", "main", "HEAD"]).unwrap();
+    let head = g.status().unwrap().head;
+    let search = |field, text: &str| {
+        let query = Search {
+            field,
+            pattern: Some(regex::Regex::new(&regex::escape(text)).unwrap()),
+            dates: None,
+        };
+        g.search(query, &head, 0).unwrap().log
+    };
+    assert_eq!(search(File, "old [1]").len(), 2);
+    assert_eq!(search(File, "新文件")[0].oid, renamed);
+    assert_eq!(search(Message, "正文关键词")[0].oid, renamed);
+    assert_eq!(search(Message, &renamed[..12])[0].oid, renamed);
+    assert_eq!(search(Author, "test@example.invalid").len(), 2);
+    assert!(search(Author, "正文关键词").is_empty());
+    assert!(search(Message, "新文件").is_empty());
+}
+
+#[test]
 fn current_local_branch_is_the_first_history_badge() {
     let tmp = Fixture::new();
     let g = tmp.repo();

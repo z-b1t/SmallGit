@@ -682,8 +682,8 @@ fn commit_files(ui: &mut Ui<'_>, s: &mut State, i: usize) {
             }
         });
     ui.row().w_fill().h(1).bg(palette.divider).children(|_| {});
-    let commit = &s.repo.log[i];
-    let info = &details.info;
+    let commit = &s.log()[i];
+    let info = &s.details.info;
     ui.key(&commit.oid, |ui| {
         ui.scroll().fill().children(|ui| {
             ui.column()
