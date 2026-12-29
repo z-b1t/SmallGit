@@ -137,7 +137,6 @@
 | `src/lib.rs`、`src/graph.rs` | 库入口和提交图布局 |
 | `tests/ui/` | 界面交互测试和离屏截图工具 |
 | `tests/real_git/` | 使用临时仓库的 Git 集成测试 |
-| `tests/prototype/` | 早期模拟界面，独立构建和测试 |
 | `docs/` | 使用指南、界面截图和设计方案 |
 | `scripts/` | Windows 打包脚本 |
 | `dist/` | 打包生成的 Windows 压缩包 |
@@ -145,4 +144,4 @@
 
 ## 测试
 
-运行 `cargo test --release --locked` 会执行主程序的界面测试和 Git 集成测试。也可用 `--bin smallgit` 或 `--test real_git` 分别运行。设置 `SMALLGIT_SCREENSHOTS=1` 后，界面测试会将截图导出到 `target/test-artifacts/screenshots/`。测试只写入自行创建的临时仓库，远程测试使用本机临时裸仓库。旧原型的测试单独使用 `cargo test --locked --manifest-path tests/prototype/Cargo.toml`。
+运行 `cargo test --release --locked` 会执行主程序的界面测试和 Git 集成测试。也可用 `--bin smallgit` 或 `--test real_git` 分别运行。设置 `SMALLGIT_SCREENSHOTS=1` 后，界面测试会将截图导出到 `target/test-artifacts/screenshots/`。测试只写入自行创建的临时仓库，远程测试使用本机临时裸仓库。

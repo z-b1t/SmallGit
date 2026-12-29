@@ -6,7 +6,7 @@
 
 基线为 [SmallGit 0.5.1](../Cargo.toml)，提交 `e6191c0`。锁定的 CPUI 0.4.3 随包 README 将 macOS 13 列为已验证平台。检查其源码可见 macOS 原生文件选择器和 Command 键映射。SmallGit 已在 [窗口入口](../src/ui/mod.rs) 对 Windows 单独绘制标题栏，其他平台使用系统窗口装饰。[打开仓库目录](../src/ui/chrome.rs) 和 [打开比较链接](../src/ui/composer.rs) 都已有 macOS 分支。
 
-本次在 Windows 上用 Rust 1.96.0、独立的目标标准库及原有 `Cargo.lock`，设置 `MACOSX_DEPLOYMENT_TARGET=13.0`，对主项目执行了以下检查。**两条均通过**，覆盖库、桌面程序和测试代码。尚未在 macOS 链接、运行测试或启动窗口，独立的早期原型不在范围内。
+本次在 Windows 上用 Rust 1.96.0、独立的目标标准库及原有 `Cargo.lock`，设置 `MACOSX_DEPLOYMENT_TARGET=13.0`，对主项目执行了以下检查。**两条均通过**，覆盖库、桌面程序和测试代码。尚未在 macOS 链接、运行测试或启动窗口。
 
 ```sh
 cargo check --locked --all-targets --target aarch64-apple-darwin
