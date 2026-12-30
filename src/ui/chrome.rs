@@ -790,11 +790,6 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
                         k += 1;
                     }
                     if row == 0 {
-                        let count = match k {
-                            4 => trees.len(),
-                            5 => modules.len(),
-                            _ => s.groups[k].len(),
-                        };
                         let (icon, title) = headers[k];
                         let (_, toggle) = ui
                             .row()
@@ -813,7 +808,6 @@ pub fn sidebar(ui: &mut Ui<'_>, s: &mut State) {
                                 ui.icon(icon).size(16).text_color(palette.muted);
                                 ui.text(title).font_semibold();
                                 ui.spacer();
-                                ui.text(count).text_size(12).text_color(palette.muted);
                                 if k == 4
                                     && ui
                                         .button("")

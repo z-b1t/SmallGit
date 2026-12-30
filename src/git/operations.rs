@@ -9,6 +9,10 @@ pub struct DiscardPlan {
 }
 
 impl File {
+    pub fn can_remove(&self) -> bool {
+        !self.submodule && matches!(self.code, 'A' | '?')
+    }
+
     pub fn can_discard(&self) -> bool {
         matches!(self.code, 'M' | 'D') && self.old.is_none()
     }
@@ -132,9 +136,6 @@ impl Git {
     }
 
     pub fn prepare_discard(&self, file: &File) -> Result<DiscardPlan> {
-        if !file.can_discard() {
-            return Err("请选择已跟踪的未暂存修改。".into());
-        }
         Ok(DiscardPlan {
             file: file.clone(),
             batch: Box::new(self.batch_snapshot(

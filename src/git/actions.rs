@@ -153,6 +153,7 @@ impl Action {
             Self::BranchAt { .. } => "从提交创建并切换分支",
             Self::Merge { .. } => "合并分支",
             Self::AbortMerge => "中止合并",
+            Self::Discard(plan) if plan.file.can_remove() => "移除新增文件",
             Self::Discard(_) => "丢弃未暂存修改",
             Self::Stash { .. } | Self::StashWithOptions { .. } => "贮藏更改",
             Self::ApplyStash { .. } => "恢复贮藏",

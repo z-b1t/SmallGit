@@ -177,12 +177,15 @@ impl Git {
             },
         };
         let work: std::collections::HashSet<_> = now.work.iter().collect();
+        let single_add = matches!(batch.files.as_slice(), [f] if !reset && f.code == 'A'
+            && f.can_remove() && (now.staged.contains(f) || work.contains(f)));
         if (reset && now.head.oid.is_empty())
             || (batch.files.is_empty() && batch.staged.is_empty())
-            || batch
-                .files
-                .iter()
-                .any(|f| !work.contains(f) || !(f.can_discard() || f.code == '?'))
+            || !single_add
+                && batch
+                    .files
+                    .iter()
+                    .any(|f| !work.contains(f) || !(f.can_discard() || f.code == '?'))
         {
             return Err("请选择可恢复的文件。重置所有需要已有提交。".into());
         }
@@ -264,6 +267,12 @@ impl Git {
     pub(super) fn discard_batch(&self, now: &Status, plan: &DiscardBatch) -> Result<()> {
         if self.batch_snapshot(now, &plan.files, plan.reset)? != *plan {
             return Err("文件内容或暂存区已变化，已停止丢弃，请重新核对。".into());
+        }
+        if !plan.reset
+            && let [file] = plan.files.as_slice()
+            && file.code == 'A'
+        {
+            return self.write(&["rm", "-f", "--", &file.path], None);
         }
         let mut paths = plan.tracked();
         for module in &plan.modules {

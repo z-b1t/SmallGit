@@ -507,18 +507,24 @@ fn operations(ui: &mut Ui<'_>, s: &mut State) {
             s.request(Job::Write(Action::AbortMerge));
         }
     });
-    ui.dialog("discard").title("丢弃未暂存修改").children(|ui| {
+    let (title, confirm) = match &s.forms.discard {
+        Some(plan) if plan.file.can_remove() => ("移除新增文件", "确认移除"),
+        _ => ("丢弃未暂存修改", "确认丢弃"),
+    };
+    ui.dialog("discard").title(title).children(|ui| {
         if let Some(plan) = &s.forms.discard {
             ui.text(&plan.file.path)
                 .font_semibold()
                 .w_fill()
                 .selectable();
-            let note = match plan.batch.has_submodules() {
-                true => "子模块将检出父仓库暂存区记录的提交。内部已跟踪的修改（含已暂存）将永久丢失，未跟踪文件保留。",
-                false => "将用暂存区的版本恢复这个文件，保留已暂存的内容和其他文件。该文件未暂存的修改将永久丢失。",
+            let note = match plan.file.code {
+                '?' => "将永久删除这个未跟踪的本地文件，Git 无法恢复。",
+                'A' => "将从暂存区移除并永久删除这个本地文件，包括暂存后的修改。",
+                _ if plan.batch.has_submodules() => "子模块将检出父仓库暂存区记录的提交。内部已跟踪的修改（含已暂存）将永久丢失，未跟踪文件保留。",
+                _ => "将用暂存区的版本恢复这个文件，保留已暂存的内容和其他文件。该文件未暂存的修改将永久丢失。",
             };
             ui.text(note).w_fill().text_color(palette.red);
-            if buttons(ui, "discard", "确认丢弃", s.locked()) {
+            if buttons(ui, "discard", confirm, s.locked()) {
                 s.request(Job::Write(Action::Discard(plan.clone())));
             }
         }

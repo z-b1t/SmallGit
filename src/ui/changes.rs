@@ -474,6 +474,15 @@ fn section(ui: &mut Ui<'_>, s: &mut State, source: Source) {
                         {
                             stage = Some(i);
                         }
+                        if f.can_remove()
+                            && ui
+                                .menu_item("移除（Remove）…")
+                                .icon(I::Trash)
+                                .danger()
+                                .clicked()
+                        {
+                            discard = Some(i);
+                        }
                         if add
                             && f.can_discard()
                             && ui

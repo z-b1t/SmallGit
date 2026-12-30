@@ -198,7 +198,12 @@ fn discard_preserves_index_and_rejects_concurrent_edits() {
     );
     let now = g.status().unwrap();
     assert_eq!(now.index, status.index);
-    assert!(g.prepare_discard(&now.work[0]).is_err());
+    act(
+        &g,
+        Action::Discard(g.prepare_discard(&now.work[0]).unwrap()),
+    );
+    assert!(!g.root.join("道具 1.txt").exists());
+    assert_eq!(g.status().unwrap().index, status.index);
     fs::remove_file(g.root.join(name)).unwrap();
     let deleted = g
         .status()
@@ -209,6 +214,27 @@ fn discard_preserves_index_and_rejects_concurrent_edits() {
         .unwrap();
     act(&g, Action::Discard(g.prepare_discard(&deleted).unwrap()));
     assert_eq!(fs::read_to_string(g.root.join(name)).unwrap(), "staged\n");
+}
+
+#[test]
+fn remove_staged_add_checks_worktree_and_keeps_other_files() {
+    let tmp = Fixture::new();
+    let g = tmp.repo();
+    write(&g, "new[1]", "staged");
+    write(&g, "new1", "keep");
+    stage(&g, true);
+    let status = g.status().unwrap();
+    let file = status.staged.iter().find(|f| f.path == "new[1]").unwrap();
+    let plan = g.prepare_discard(file).unwrap();
+    write(&g, "new[1]", "edited");
+    assert!(g.execute(&status.head, &Action::Discard(plan)).is_err());
+    assert_eq!(fs::read_to_string(g.root.join("new[1]")).unwrap(), "edited");
+    act(&g, Action::Discard(g.prepare_discard(file).unwrap()));
+    assert!(!g.root.join("new[1]").exists());
+    let now = g.status().unwrap();
+    assert!(now.work.is_empty());
+    assert_eq!(now.staged.len(), 1);
+    assert_eq!(now.staged[0].path, "new1");
 }
 
 #[test]

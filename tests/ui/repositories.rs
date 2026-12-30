@@ -158,6 +158,30 @@ fn submodule_sidebar() {
 }
 
 #[test]
+fn remove_added_files_from_both_menus() {
+    let (_tmp, g) = fixture();
+    fs::write(g.root.join("staged.txt"), "staged").unwrap();
+    g.read(&["add", "--", "staged.txt"]).unwrap();
+    fs::write(g.root.join("untracked.txt"), "new").unwrap();
+    let mut w = WindowTest {
+        app: Desktop::new(Some(g.root.clone())),
+        ctx: Context::new(theme()),
+        screen: Offscreen::new(1400., 860., 1.).unwrap(),
+    };
+    w.wait();
+    for name in ["untracked.txt", "staged.txt"] {
+        let file = w.control_rect(Role::Label, name, 0);
+        w.context(file.x0 as f32 + 10., ((file.y0 + file.y1) * 0.5) as f32);
+        w.click_control(Role::MenuItem, "移除（Remove）…");
+        assert!(g.root.join(name).exists());
+        w.click_control(Role::Button, "确认移除");
+        w.wait();
+        assert!(!g.root.join(name).exists());
+    }
+    assert!(!g.status().unwrap().has_changes());
+}
+
+#[test]
 fn tabs_and_context_actions() {
     let (tmp, g) = fixture();
     prepare(&g);
