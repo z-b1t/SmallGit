@@ -44,6 +44,29 @@ impl Entry {
             refreshed: None,
         }
     }
+    fn rank(&self, query: &str) -> Option<u8> {
+        let name = self.search.rsplit('/').next().unwrap();
+        if name == query || self.search == query {
+            return Some(0);
+        }
+        if name.starts_with(query) {
+            return Some(1);
+        }
+        if name.contains(query) {
+            return Some(2);
+        }
+        let fuzzy = |text: &str| {
+            let mut chars = text.chars();
+            query.chars().all(|ch| chars.any(|c| c == ch))
+        };
+        if fuzzy(name) {
+            return Some(3);
+        }
+        if self.search.contains(query) {
+            return Some(4);
+        }
+        fuzzy(&self.search).then_some(5)
+    }
     // Keep the last directory names visible when two repositories share a long prefix.
     fn display_path(&self) -> String {
         let path = self.root.to_string_lossy();
@@ -100,12 +123,20 @@ impl Drop for Scan {
     }
 }
 
+#[derive(Default)]
+struct QuickOpen {
+    query: String,
+    row: usize,
+    matches: Vec<(u8, usize)>,
+}
+
 pub struct Library {
     file: Option<PathBuf>,
     entries: Vec<Entry>,
     tab_colors: BTreeMap<PathBuf, u32>,
     pub visible: bool,
     pinned: bool,
+    quick: QuickOpen,
     query: String,
     focus: bool,
     scan: Option<Scan>,
@@ -204,6 +235,7 @@ impl Library {
             tab_colors,
             visible: false,
             pinned: false,
+            quick: QuickOpen::default(),
             query: String::new(),
             focus: false,
             scan: None,
@@ -283,6 +315,106 @@ impl Library {
             e.unavailable = false;
             e.refreshed = Some(Instant::now());
         }
+    }
+    pub fn open_search(&mut self, ui: &mut Ui<'_>) {
+        if !self.docked(ui.window_size().0) {
+            self.hide();
+        }
+        self.quick = QuickOpen {
+            matches: (0..self.entries.len()).map(|i| (0, i)).collect(),
+            ..Default::default()
+        };
+        ui.open_dialog("quick-open");
+    }
+    pub fn quick_open(&mut self, ui: &mut Ui<'_>, current: &Path) -> Option<PathBuf> {
+        let quick = &mut self.quick;
+        let mut selected = None;
+        dialogs::panel(ui, "quick-open", "快速跳转到仓库", 560., |ui| {
+            let up = ui.take_key(Key::Up);
+            let down = ui.take_key(Key::Down);
+            let input = ui
+                .text_input(&mut quick.query)
+                .icon(I::Search)
+                .placeholder("搜索仓库名称或路径")
+                .clearable()
+                .autofocus()
+                .w_fill()
+                .response();
+            if input.changed() {
+                let query = normalize(&quick.query);
+                quick.row = 0;
+                quick.matches = self
+                    .entries
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, e)| Some((e.rank(&query)?, i)))
+                    .collect();
+                quick.matches.sort_unstable();
+            }
+            let count = quick.matches.len();
+            if count == 0 {
+                ui.text(match self.entries.is_empty() {
+                    true => "还没有打开过仓库",
+                    false => "未找到匹配的仓库",
+                })
+                .muted();
+                return;
+            }
+            if up {
+                quick.row = quick.row.saturating_sub(1);
+            }
+            if down {
+                quick.row = (quick.row + 1).min(count - 1);
+            }
+            if input.submitted() {
+                selected = Some(quick.row);
+            }
+            let palette = colors(ui);
+            let list = ui
+                .list(count)
+                .row_height(44)
+                .h(44 * count.min(7) as u32)
+                .show(|ui, row| {
+                    let entry = &self.entries[quick.matches[row].1];
+                    let (_, item) = ui
+                        .row()
+                        .fill()
+                        .px(9)
+                        .gap(9)
+                        .rounded(3)
+                        .when(row == quick.row, |r| {
+                            r.bg(palette.shade(0xdcecff, 0x27476d))
+                        })
+                        .when(row != quick.row, |r| r.hover(|r| r.bg(palette.hover)))
+                        .children_with_response(|ui| {
+                            ui.icon(I::Folder).size(17).text_color(palette.blue);
+                            ui.column().w_fill().gap(2).children(|ui| {
+                                ui.text(&entry.name).font_semibold().w_fill().truncate();
+                                ui.text(entry.root.display())
+                                    .text_size(12)
+                                    .muted()
+                                    .w_fill()
+                                    .truncate();
+                            });
+                            if same_path(current, &entry.root) {
+                                ui.text("当前").text_size(12).text_color(palette.blue);
+                            }
+                        });
+                    ui.tooltip(&item, entry.root.display());
+                    if item.clicked() {
+                        selected = Some(row);
+                    }
+                });
+            if up || down || input.changed() {
+                ui.scroll_to_row(&list, quick.row);
+            }
+            ui.text("↑ ↓ 选择     Enter 跳转     Esc 关闭")
+                .text_size(12)
+                .muted();
+        });
+        let row = selected?;
+        ui.close_dialog("quick-open");
+        Some(self.entries[quick.matches[row].1].root.clone())
     }
     pub fn toggle(&mut self) {
         if self.visible {

@@ -465,11 +465,13 @@ impl Tabs {
     }
     pub fn panel(&mut self, ui: &mut Ui<'_>, current: &mut State, docked: bool) {
         if let Some(path) = self.library.show(ui, current, &self.other, docked) {
-            if let Some(i) = self.index_of(current, &path) {
-                self.next = Some(i);
-            } else {
-                current.open_path(path);
-            }
+            self.jump(current, path);
+        }
+    }
+    pub fn jump(&mut self, current: &mut State, path: PathBuf) {
+        match self.index_of(current, &path) {
+            Some(i) => self.next = Some(i),
+            None => current.open_path(path),
         }
     }
     pub fn skip_unavailable(&mut self, current: &mut State) {

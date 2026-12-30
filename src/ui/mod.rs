@@ -167,6 +167,7 @@ impl App for Desktop {
             "exit",
             "settings",
             "open-path",
+            "quick-open",
             "error",
             "branch",
             "worktree",
@@ -218,7 +219,7 @@ impl App for Desktop {
             } else if ui.shortcut_pressed(Shortcut::command(',')) {
                 ui.open_dialog("settings");
             } else if ui.shortcut_pressed(Shortcut::command('p')) {
-                self.tabs.library.toggle();
+                self.tabs.library.open_search(ui);
             } else if ui.key_pressed(Key::Escape) && self.tabs.library.visible {
                 self.tabs.library.hide();
             } else if ui.shortcut_pressed(Shortcut::command('o')) {
@@ -348,6 +349,9 @@ impl App for Desktop {
         s.dispatch(ui, &mut self.tabs);
         chrome::footer(ui, s);
         dialogs::show(ui, s, &self.tabs);
+        if let Some(path) = self.tabs.library.quick_open(ui, &s.repo.root) {
+            self.tabs.jump(s, path);
+        }
         self.preferences.show(ui, s, &mut self.tabs);
         self.tabs.finish(ui, s);
         self.tabs.finish_workspace(ui, s);

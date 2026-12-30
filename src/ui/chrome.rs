@@ -454,8 +454,8 @@ pub fn welcome(ui: &mut Ui<'_>, s: &mut State, library: &mut library::Library) {
                         .font_semibold()
                         .text_color(palette.muted);
                     ui.spacer();
-                    if ui.button("全部本地仓库   Ctrl+P").ghost().small().clicked() {
-                        library.toggle();
+                    if ui.button("快速跳转   Ctrl+P").ghost().small().clicked() {
+                        library.open_search(ui);
                     }
                 });
                 rule(ui);

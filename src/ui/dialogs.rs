@@ -11,7 +11,13 @@ pub use stash::open_stash;
 
 // CPUI's standard dialog is a fixed-width, centered panel. Keep its modal input,
 // Escape and focus handling, and place the form directly below the toolbar.
-fn panel(ui: &mut Ui<'_>, key: &str, title: &str, width: f32, body: impl FnOnce(&mut Ui<'_>)) {
+pub(super) fn panel(
+    ui: &mut Ui<'_>,
+    key: &str,
+    title: &str,
+    width: f32,
+    body: impl FnOnce(&mut Ui<'_>),
+) {
     let palette = colors(ui);
     let (w, _) = ui.window_size();
     let width = width.min(w - 28.);
