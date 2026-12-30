@@ -227,13 +227,17 @@ impl WindowTest {
 }
 
 impl WindowTest {
-    fn press_add(&mut self) -> cpui::Id {
-        self.ctx.input.pointer = Some((360., 47.));
+    fn press_open(&mut self) -> cpui::Id {
+        let rect = self.control_rect(Role::Label, "打开仓库", 0);
+        self.ctx.input.pointer = Some((
+            ((rect.x0 + rect.x1) * 0.5) as f32,
+            ((rect.y0 + rect.y1) * 0.5) as f32,
+        ));
         self.ctx.input.pressed = true;
         self.frame();
         self.ctx.input.released = true;
         let output = self.ctx.frame(&mut self.screen, &mut self.app);
-        let (key, dialog) = output.file_dialog.expect("标签栏加号应请求选择文件夹");
+        let (key, dialog) = output.file_dialog.expect("点击打开仓库应请求选择文件夹");
         assert_eq!(dialog.kind, cpui::FileDialogKind::OpenFolder);
         key
     }

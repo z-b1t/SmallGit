@@ -233,7 +233,7 @@ fn tabs_and_context_actions() {
     );
     w.escape();
     w.app.state.forms.discard = None;
-    w.click(536., 88.);
+    w.click_control(Role::Label, "丢弃");
     w.settle();
     w.screenshot("discard");
     assert!(
@@ -248,7 +248,7 @@ fn tabs_and_context_actions() {
     );
     w.escape();
     assert_eq!(g.status().unwrap().work.len(), 3);
-    w.click(470., 88.);
+    w.click_control(Role::Label, "贮藏");
     w.settle();
     w.screenshot("stash");
     w.click_control(Role::CheckBox, "未跟踪的文件");
@@ -361,7 +361,7 @@ fn add_tab_does_not_lose_picker_result_on_refocus() {
     };
     w.wait();
     w.app.state.draft = "草稿".into();
-    let key = w.press_add();
+    let key = w.press_open();
     w.ctx.set_window_focused(false);
     w.frame();
     w.ctx.set_window_focused(true);
@@ -387,7 +387,7 @@ fn add_tab_handles_cancel_unavailable_and_busy_refresh() {
         screen: Offscreen::new(1400., 860., 1.).unwrap(),
     };
     w.wait();
-    let key = w.press_add();
+    let key = w.press_open();
     w.ctx.input.file_dialog = Some((key, Vec::new()));
     w.wait();
     assert!(!w.app.state.picking_folder);
@@ -396,7 +396,7 @@ fn add_tab_handles_cancel_unavailable_and_busy_refresh() {
         g.root.canonicalize().unwrap()
     );
 
-    let key = w.press_add();
+    let key = w.press_open();
     w.app.state.refresh();
     w.frame();
     assert!(w.app.state.locked());

@@ -264,14 +264,6 @@ fn menus(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
             ui.open_dialog("settings");
         }
         ui.spacer();
-        if s.ready() {
-            ui.text(s.repo.root.display())
-                .w(360)
-                .text_align(cpui::Align::End)
-                .truncate()
-                .text_color(Color::hex(0xdbeaff))
-                .text_size(12);
-        }
         tabs.library.toggle_button(ui, I::Menu, "本地仓库");
     });
 }
@@ -292,12 +284,12 @@ pub fn toolbar(ui: &mut Ui<'_>, s: &mut State, tabs: &mut Tabs) {
             (I::ArrowDown, "拉取", Remote(Pull)),
             (I::ArrowUp, "推送", Remote(Push)),
             (I::Download, "获取", Remote(Fetch)),
+            (I::Refresh, "刷新", Refresh),
             (I::GitBranch, "分支", Branch),
             (I::GitMerge, "合并", Merge),
             (I::Archive, "贮藏", Stash),
             (I::Undo, "丢弃", Discard),
             (I::Settings, "仓库设置", Repository),
-            (I::Refresh, "刷新", Refresh),
             (I::Terminal, "Git 命令行", GitBash),
             (I::FolderOpen, "文件夹", Folder),
             (I::FolderPlus, "克隆", CloneRepo),

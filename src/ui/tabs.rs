@@ -556,7 +556,7 @@ impl Tabs {
     pub fn strip(&mut self, ui: &mut Ui<'_>, current: &mut State) {
         let palette = colors(ui);
         const INSET: f32 = 9.;
-        let space = ui.window_size().0 - 100. - workspaces::WIDTH;
+        let space = ui.window_size().0 - 72. - workspaces::WIDTH;
         let mut moved = None;
         let mut recolor = None;
         let count = self.other.len() + usize::from(current.ready());
@@ -689,18 +689,6 @@ impl Tabs {
                     if close && !current.locked() {
                         self.close = Some(i);
                     }
-                }
-                let (_, add) = ui
-                    .row()
-                    .size(24, 24)
-                    .center()
-                    .rounded(3)
-                    .hover(|s| s.bg(colors::LIGHT.blue))
-                    .children_with_response(|ui| {
-                        ui.icon(I::Plus).size(18).text_color(WHITE);
-                    });
-                if add.clicked() && !current.locked() {
-                    chrome::browse(ui, current);
                 }
                 self.library
                     .toggle_button(ui, I::ChevronDown, "快速打开仓库");
